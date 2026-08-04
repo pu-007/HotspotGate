@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+        Lucide `wifi` 图标（ISC License）。原始 viewBox 是 24×24、stroke-width 2、圆头线帽，
+        这里用 group 放大 2.4 倍并居中，落在 adaptive icon 的安全区内。
+    -->
+    <group
+        android:scaleX="2.4"
+        android:scaleY="2.4"
+        android:translateX="25.2"
+        android:translateY="25.2">
+        <path
+            android:pathData="M2,8.82a15,15 0 0 1 20,0"
+            android:strokeColor="#FAFAF9"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M5,12.859a10,10 0 0 1 14,0"
+            android:strokeColor="#FAFAF9"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M8.5,16.429a5,5 0 0 1 7,0"
+            android:strokeColor="#FAFAF9"
+            android:strokeWidth="2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <!-- 原图这一笔是 `M12 20h.01`，零长度线段在 VectorDrawable 上不渲染，改画成等直径实心圆 -->
+        <path
+            android:pathData="M12,20m-1,0a1,1 0 1,0 2,0a1,1 0 1,0 -2,0"
+            android:fillColor="#FAFAF9" />
+    </group>
+</vector>

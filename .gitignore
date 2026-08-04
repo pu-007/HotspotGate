@@ -1,0 +1,22 @@
+*.iml
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Web 前端
+web/node_modules/
+
+# 构建产物中的 Web 资源由 `cd web && npm run build` 生成
+# 这里保留提交，这样只改 Android 代码的人不需要装 Node
+
+# 打包出来的 APK
+dist/
+
+# TypeScript 增量编译缓存
+*.tsbuildinfo

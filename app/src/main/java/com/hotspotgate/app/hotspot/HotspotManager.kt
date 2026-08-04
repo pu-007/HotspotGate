@@ -1,0 +1,673 @@
+package com.hotspotgate.app.hotspot
+
+import android.content.Context
+import android.os.SystemClock
+import com.hotspotgate.app.core.Logx
+import com.hotspotgate.app.core.RootShell
+import com.hotspotgate.app.data.ClientDevice
+import com.hotspotgate.app.data.GateState
+import com.hotspotgate.app.data.HotspotConfig
+import com.hotspotgate.app.data.HotspotStatus
+import com.hotspotgate.app.data.SettingsRepository
+import com.hotspotgate.app.data.TrafficSnapshot
+import com.hotspotgate.app.data.db.DeviceProfile
+import com.hotspotgate.app.discovery.DeviceRegistry
+import com.hotspotgate.app.discovery.DhcpSniffer
+import com.hotspotgate.app.discovery.MdnsListener
+import com.hotspotgate.app.sim.NetworkPreference
+import com.hotspotgate.app.sim.SimActionResult
+import com.hotspotgate.app.sim.SimManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * 全局唯一的热点状态机。
+ *
+ * App 界面、前台服务和 Web 后台读的都是这里的 [state]，保证三边永远看到同一份数据。
+ */
+object HotspotManager {
+
+    /** 保活重试的最小/最大间隔，失败时按指数退避，避免热点起不来时疯狂重试。 */
+    private const val RETRY_MIN_MS = 5_000L
+    private const val RETRY_MAX_MS = 120_000L
+
+    /** 速率平滑系数：越大越跟手，越小越平稳。 */
+    private const val SMOOTHING_ALPHA = 0.45
+    /** 低于这个残留值就直接归零，避免空闲时留个衰减不完的小尾巴。 */
+    private const val IDLE_FLOOR_BYTES = 1024.0
+
+    private val _state = MutableStateFlow(GateState())
+    val state: StateFlow<GateState> = _state.asStateFlow()
+
+    private val actionMutex = Mutex()
+    private val clientTracker = ClientTracker()
+    private val trafficTracker = TrafficTracker()
+
+    private lateinit var appContext: Context
+    private lateinit var settings: SettingsRepository
+    private lateinit var registry: DeviceRegistry
+    private lateinit var history: TrafficHistory
+    private lateinit var quota: QuotaManager
+    private lateinit var sims: SimManager
+    private var mdns: MdnsListener? = null
+    private var dhcp: DhcpSniffer? = null
+
+    private var scope: CoroutineScope? = null
+    private var monitorJob: Job? = null
+
+    private var retryDelayMs = RETRY_MIN_MS
+    private var nextRetryAt = 0L
+    private var initialized = false
+
+    /** 上一轮的累计值与采样时刻，用来算增量和速率。热点重开时清零。 */
+    private var lastTotalRx = 0L
+    private var lastTotalTx = 0L
+    private var lastSampleAt = 0L
+    private val lastPerClient = mutableMapOf<String, ClientTraffic>()
+
+    /**
+     * 平滑后的速率。
+     *
+     * 瞬时速率是拿几秒内的增量除以时间算出来的，天然抖得厉害：同样在看视频，
+     * 采样点落在缓冲的爆发期还是空闲期，能差出一个数量级。直接显示就是数字乱跳。
+     * 这里做指数移动平均，让**数值本身**稳下来，而不是靠界面上的补间动画去掩盖。
+     */
+    private var smoothedRxRate = 0.0
+    private var smoothedTxRate = 0.0
+
+    /** 一轮采样算出来的增量与速率。 */
+    private data class SampleDeltas(
+        val deltaRx: Long,
+        val deltaTx: Long,
+        val rxRate: Long,
+        val txRate: Long,
+        val perDevice: List<UsageDelta>,
+        /** mac -> (下行速率, 上行速率)，字节/秒。 */
+        val deviceRates: Map<String, Pair<Long, Long>>,
+    )
+
+    /** 设备档案（含用户改的名字和标签），供界面与 Web 读取。 */
+    val deviceRegistry: DeviceRegistry get() = registry
+    val trafficHistory: TrafficHistory get() = history
+    val quotaManager: QuotaManager get() = quota
+    val simManager: SimManager get() = sims
+
+    /**
+     * 初始化。
+     *
+     * Application 启动时先调用一次（[serviceScope] 传 null）把数据层准备好，
+     * 这样界面在服务尚未起来时也能读配置；前台服务启动后再补上自己的生命周期作用域。
+     */
+    fun initialize(context: Context, serviceScope: CoroutineScope? = null) {
+        appContext = context.applicationContext
+        if (!initialized) {
+            settings = SettingsRepository(appContext)
+            history = TrafficHistory(appContext)
+            quota = QuotaManager(appContext)
+            sims = SimManager(appContext)
+            initialized = true
+        }
+        if (serviceScope != null) {
+            scope = serviceScope
+            if (!::registry.isInitialized) {
+                registry = DeviceRegistry(appContext, serviceScope)
+            }
+        }
+    }
+
+    fun isReady(): Boolean = initialized && ::registry.isInitialized
+
+    /**
+     * 记下前台服务的启动时刻，供界面显示「已运行多久」。
+     *
+     * 由服务的 onCreate 调用：服务被系统杀掉重建时会再走一次，运行时长随之归零，
+     * 这个归零本身就是有用的信息——它说明服务没能一直活着。
+     */
+    fun markServiceStarted() {
+        _state.value = _state.value.copy(
+            status = _state.value.status.copy(
+                serviceStartedElapsed = SystemClock.elapsedRealtime()
+            )
+        )
+    }
+
+    suspend fun currentConfig(): HotspotConfig = settings.current()
+
+    /** 启动轮询。重复调用是安全的。 */
+    fun startMonitoring() {
+        val activeScope = scope ?: return
+        if (monitorJob?.isActive == true) return
+        monitorJob = activeScope.launch(Dispatchers.IO) {
+            val config = settings.current()
+            _state.value = _state.value.copy(config = config)
+
+            val rootAvailable = RootShell.isAvailable()
+            _state.value = _state.value.copy(
+                status = _state.value.status.copy(rootAvailable = rootAvailable)
+            )
+
+            while (isActive) {
+                val currentConfig = settings.current()
+                runCatching { refreshOnce(currentConfig) }
+                    .onFailure { Logx.w("状态刷新失败", it) }
+                // SIM 用量与热点开不开无关：手机自己用掉的流量同样要计入配额
+                runCatching { refreshSims() }
+                    .onFailure { Logx.w("SIM 状态刷新失败", it) }
+                delay(currentConfig.refreshIntervalMs.coerceIn(1_000L, 30_000L))
+            }
+        }
+    }
+
+    fun stopMonitoring() {
+        monitorJob?.cancel()
+        monitorJob = null
+        stopDiscovery()
+    }
+
+    /** 单轮刷新：读状态 → 读设备 → 读流量 → 记历史 → 推配额 → 必要时保活。 */
+    private suspend fun refreshOnce(config: HotspotConfig) {
+        val previous = _state.value
+
+        // 拿不到 root 时整轮都跳过：所有采集都要走 su，硬试只会让 Magisk 反复弹授权框。
+        // 这里不写 error——界面上已经有一条专门的「没有 root 权限」提示，再报一次就成了重复。
+        if (RootShell.isBackingOff()) {
+            _state.value = previous.copy(
+                config = config,
+                status = previous.status.copy(rootAvailable = false),
+            )
+            return
+        }
+
+        val hint = config.lastApInterface.takeIf { it.isNotBlank() }
+        val address = HotspotController.readApAddress(hint)
+
+        if (address == null) {
+            handleHotspotDown(config, previous)
+            return
+        }
+
+        if (address.interfaceName != config.lastApInterface) {
+            settings.update { it.copy(lastApInterface = address.interfaceName) }
+        }
+
+        // 从「关」变「开」时重置统计基线
+        if (!previous.status.enabled) {
+            clientTracker.reset()
+            trafficTracker.reset()
+            resetDeltaBaseline()
+        }
+        ensureDiscovery(address.interfaceName)
+
+        val clients = clientTracker.scan(address.interfaceName, address.ipv4)
+        registry.syncClients(clients)
+
+        val traffic = trafficTracker.readTotals(address.interfaceName)
+        val perClient = trafficTracker.readPerClient(
+            clientIps = clients.map { it.ip },
+            sessionTotal = traffic.totalRx + traffic.totalTx,
+        )
+        val usable = trafficTracker.isPerClientUsable()
+
+        val sample = computeDeltas(traffic, clients, perClient)
+
+        val profiles = registry.snapshot()
+        val enriched = clients.map { client ->
+            val counter = perClient[client.ip]
+            val profile = client.mac?.let { profiles[it] }
+            val rates = client.mac?.let { sample.deviceRates[it] }
+            client.copy(
+                name = profile?.displayName ?: client.name,
+                rxBytes = counter?.rx ?: 0L,
+                txBytes = counter?.tx ?: 0L,
+                rxRate = rates?.first ?: 0L,
+                txRate = rates?.second ?: 0L,
+                trafficAvailable = usable && counter != null,
+                kind = profile?.kind ?: client.kind,
+                kindEvidence = profile?.kindEvidence,
+                modelIdentifier = profile?.modelIdentifier,
+                tags = profile?.tagList ?: emptyList(),
+                groupName = profile?.groupName,
+                lifetimeRxBytes = profile?.totalRxBytes ?: 0L,
+                lifetimeTxBytes = profile?.totalTxBytes ?: 0L,
+            )
+        }
+
+        persistSample(config, traffic, sample)
+
+        retryDelayMs = RETRY_MIN_MS
+        _state.value = previous.copy(
+            // 用 copy 而不是新建：字段虽然一个不落地写在下面，但像「服务启动时刻」
+            // 这种一次性写入、之后只读的字段，整块重建会在每轮刷新里把它冲成默认值。
+            status = previous.status.copy(
+                enabled = true,
+                ssid = config.ssid,
+                gatewayIpv4 = address.ipv4,
+                interfaceName = address.interfaceName,
+                clientCount = enriched.size,
+                rootAvailable = true,
+                busy = false,
+                error = null,
+            ),
+            config = config,
+            clients = enriched,
+            traffic = traffic.copy(
+                rxRate = sample.rxRate,
+                txRate = sample.txRate,
+                perClientAvailable = usable,
+            ),
+            quota = quota.snapshot(config),
+        )
+    }
+
+    /**
+     * 算出本轮的增量与实时速率。
+     *
+     * 速率用真实经过的时间来除，而不是拿配置里的刷新间隔——轮询本身会被 root 命令、
+     * 系统调度拖慢，用标称值算出来的速率会偏高。
+     */
+    private fun computeDeltas(
+        traffic: TrafficSnapshot,
+        clients: List<ClientDevice>,
+        perClient: Map<String, ClientTraffic>,
+    ): SampleDeltas {
+        val now = System.currentTimeMillis()
+        val hasBaseline = lastSampleAt > 0 && lastTotalRx > 0
+        val elapsedMs = (now - lastSampleAt).coerceAtLeast(1L)
+
+        // 网卡重建时计数器归零，这一轮不能把累计值当增量
+        val deltaRx = if (hasBaseline) (traffic.totalRx - lastTotalRx).coerceAtLeast(0) else 0
+        val deltaTx = if (hasBaseline) (traffic.totalTx - lastTotalTx).coerceAtLeast(0) else 0
+
+        lastTotalRx = traffic.totalRx
+        lastTotalTx = traffic.totalTx
+        lastSampleAt = now
+
+        val perDevice = ArrayList<UsageDelta>(clients.size)
+        val rates = HashMap<String, Pair<Long, Long>>(clients.size)
+
+        clients.forEach { client ->
+            val mac = client.mac ?: return@forEach
+            val current = perClient[client.ip] ?: return@forEach
+            val previous = lastPerClient[mac]
+            lastPerClient[mac] = current
+            if (previous == null) return@forEach
+
+            val rx = (current.rx - previous.rx).coerceAtLeast(0)
+            val tx = (current.tx - previous.tx).coerceAtLeast(0)
+            rates[mac] = perSecond(rx, elapsedMs) to perSecond(tx, elapsedMs)
+            if (rx > 0 || tx > 0) perDevice.add(UsageDelta(mac, rx, tx))
+        }
+
+        return SampleDeltas(
+            deltaRx = deltaRx,
+            deltaTx = deltaTx,
+            rxRate = smooth(::smoothedRxRate, perSecond(deltaRx, elapsedMs), hasBaseline),
+            txRate = smooth(::smoothedTxRate, perSecond(deltaTx, elapsedMs), hasBaseline),
+            perDevice = perDevice,
+            deviceRates = rates,
+        )
+    }
+
+    /**
+     * 指数移动平均。
+     *
+     * [SMOOTHING_ALPHA] 取 0.45：新采样占主导，所以真开始下载时数字很快就跟上来，
+     * 但又保留一半旧值把毛刺压平。彻底空闲时直接归零，免得慢慢衰减出个
+     * 「明明没在用却显示 3 KB/s」的尾巴。
+     */
+    private fun smooth(
+        state: kotlin.reflect.KMutableProperty0<Double>,
+        instant: Long,
+        hasBaseline: Boolean,
+    ): Long {
+        if (!hasBaseline) {
+            state.set(0.0)
+            return 0
+        }
+        val next = if (instant <= 0 && state.get() < IDLE_FLOOR_BYTES) {
+            0.0
+        } else {
+            SMOOTHING_ALPHA * instant + (1 - SMOOTHING_ALPHA) * state.get()
+        }
+        state.set(next)
+        return next.toLong()
+    }
+
+    private fun perSecond(bytes: Long, elapsedMs: Long): Long =
+        if (elapsedMs <= 0) 0 else bytes * 1000 / elapsedMs
+
+    /** 把本轮增量写进时序库、累加到设备档案，并推进配额。 */
+    private suspend fun persistSample(
+        config: HotspotConfig,
+        traffic: TrafficSnapshot,
+        sample: SampleDeltas,
+    ) {
+        sample.perDevice.forEach { delta ->
+            runCatching { registry.addUsage(delta.mac, delta.rx, delta.tx) }
+        }
+
+        runCatching { history.record(sample.deltaRx, sample.deltaTx, sample.perDevice) }
+            .onFailure { Logx.w("写入流量历史失败", it) }
+
+        runCatching { quota.advance(config, traffic.totalRx, traffic.totalTx) }
+            .onFailure { Logx.w("配额推进失败", it) }
+    }
+
+    private fun resetDeltaBaseline() {
+        lastTotalRx = 0L
+        lastTotalTx = 0L
+        lastSampleAt = 0L
+        lastPerClient.clear()
+        smoothedRxRate = 0.0
+        smoothedTxRate = 0.0
+    }
+
+    /** 热点起来后才开始被动监听，热点关了就停，不浪费电。 */
+    private fun ensureDiscovery(interfaceName: String) {
+        if (scope == null) return
+        if (mdns == null) {
+            mdns = MdnsListener(appContext) { hint -> registry.submitMdns(hint) }
+        }
+        if (dhcp == null) {
+            dhcp = DhcpSniffer { hint -> registry.submitDhcp(hint) }
+        }
+        mdns?.start(interfaceName)
+        dhcp?.start(interfaceName)
+    }
+
+    private fun stopDiscovery() {
+        mdns?.stop()
+        dhcp?.stop()
+    }
+
+    /** 热点当前是关的：更新状态，必要时按退避策略重新拉起。 */
+    private suspend fun handleHotspotDown(config: HotspotConfig, previous: GateState) {
+        val wasEnabled = previous.status.enabled
+        if (wasEnabled) {
+            Logx.w("检测到热点已关闭")
+            trafficTracker.cleanup()
+            clientTracker.reset()
+            resetDeltaBaseline()
+            stopDiscovery()
+        }
+
+        _state.value = previous.copy(
+            status = previous.status.copy(
+                enabled = false,
+                gatewayIpv4 = null,
+                clientCount = 0,
+                busy = false,
+            ),
+            config = config,
+            clients = emptyList(),
+            traffic = TrafficSnapshot(capturedAt = System.currentTimeMillis()),
+            quota = quota.snapshot(config),
+        )
+
+        // 必须重新读一次配置，不能用轮询开头那份快照：用户很可能就是在这一轮里点的「关闭热点」，
+        // 拿旧快照会读到 desiredHotspotOn=true，把用户刚关掉的热点又拉起来。
+        val latest = settings.current()
+        val shouldRevive = latest.keepHotspotAlive &&
+            latest.desiredHotspotOn &&
+            _state.value.status.rootAvailable
+        if (!shouldRevive) return
+
+        val now = System.currentTimeMillis()
+        if (now < nextRetryAt) return
+
+        Logx.i("保活：尝试重新开启热点")
+        val result = enableHotspot(markDesired = false)
+        if (result is HotspotActionResult.Failure) {
+            retryDelayMs = (retryDelayMs * 2).coerceAtMost(RETRY_MAX_MS)
+            nextRetryAt = System.currentTimeMillis() + retryDelayMs
+            Logx.w("保活失败：${result.reason}，${retryDelayMs / 1000}s 后重试")
+        } else {
+            retryDelayMs = RETRY_MIN_MS
+            nextRetryAt = 0L
+        }
+    }
+
+    /**
+     * 开启热点。
+     *
+     * @param markDesired 是否把「用户希望热点开着」记为 true。保活内部重试时传 false，
+     *                    以免覆盖用户的真实意图。
+     */
+    suspend fun enableHotspot(markDesired: Boolean = true): HotspotActionResult =
+        actionMutex.withLock {
+            val config = settings.current()
+            config.validate()?.let { return@withLock HotspotActionResult.Failure(it) }
+
+            setBusy(true)
+            try {
+                applyOffloadPreference(config)
+                val result = HotspotController.start(config)
+                if (result is HotspotActionResult.Success) {
+                    clientTracker.reset()
+                    trafficTracker.reset()
+                    resetDeltaBaseline()
+                    settings.update {
+                        it.copy(
+                            lastApInterface = result.interfaceName ?: it.lastApInterface,
+                            desiredHotspotOn = if (markDesired) true else it.desiredHotspotOn,
+                        )
+                    }
+                    nextRetryAt = 0L
+                    retryDelayMs = RETRY_MIN_MS
+                } else if (result is HotspotActionResult.Failure) {
+                    _state.value = _state.value.copy(
+                        status = _state.value.status.copy(error = result.reason)
+                    )
+                }
+                result
+            } finally {
+                setBusy(false)
+            }
+        }
+
+    /**
+     * 关闭热点。调用方**必须**已经做过二次确认（需求 F-14）。
+     */
+    suspend fun disableHotspot(): HotspotActionResult = actionMutex.withLock {
+        setBusy(true)
+        try {
+            // 先落盘「用户不想要热点」再执行关闭：反过来的话，stop() 期间并发的保活轮询
+            // 会读到还没更新的意图，转头又把热点开起来。
+            settings.update { it.copy(desiredHotspotOn = false) }
+            stopDiscovery()
+            trafficTracker.cleanup()
+            val result = HotspotController.stop()
+            if (result is HotspotActionResult.Success) {
+                clientTracker.reset()
+                trafficTracker.reset()
+                resetDeltaBaseline()
+                _state.value = _state.value.copy(
+                    status = _state.value.status.copy(
+                        enabled = false,
+                        gatewayIpv4 = null,
+                        clientCount = 0,
+                        error = null,
+                    ),
+                    clients = emptyList(),
+                )
+            } else if (result is HotspotActionResult.Failure) {
+                _state.value = _state.value.copy(
+                    status = _state.value.status.copy(error = result.reason)
+                )
+            }
+            result
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    /** 保存配置。[restartHotspot] 为 true 时立即用新配置重启热点（需求 F-15）。 */
+    suspend fun saveConfig(config: HotspotConfig, restartHotspot: Boolean): HotspotActionResult {
+        config.validate()?.let { return HotspotActionResult.Failure(it) }
+        settings.update { config }
+        _state.value = _state.value.copy(config = config)
+
+        if (!restartHotspot) return HotspotActionResult.Success(null)
+
+        if (_state.value.status.enabled) {
+            HotspotController.stop()
+            delay(1_200)
+        }
+        return enableHotspot()
+    }
+
+    /** 刷新 root 可用性，供界面上的「重试」按钮调用。用户主动点的，跳过退避立即重试。 */
+    suspend fun refreshRootState(): Boolean = withContext(Dispatchers.IO) {
+        val available = RootShell.isAvailable(force = true)
+        _state.value = _state.value.copy(
+            status = _state.value.status.copy(rootAvailable = available)
+        )
+        available
+    }
+
+    fun updateWebServerState(running: Boolean, error: String?) {
+        _state.value = _state.value.copy(webServerRunning = running, webServerError = error)
+    }
+
+    fun clearError() {
+        _state.value = _state.value.copy(status = _state.value.status.copy(error = null))
+    }
+
+    /** 手动重置流量配额并恢复移动数据。 */
+    suspend fun resetQuota() {
+        val config = settings.current()
+        quota.reset(config)
+        _state.value = _state.value.copy(quota = quota.snapshot(config))
+    }
+
+    /** 熔断后临时恢复移动数据（不清零用量）。 */
+    suspend fun restoreMobileData() {
+        quota.restoreMobileDataOnly()
+        val config = settings.current()
+        _state.value = _state.value.copy(quota = quota.snapshot(config))
+    }
+
+    /**
+     * 设备档案的读写入口，Web 与界面共用。
+     *
+     * 每次写完都立刻把新档案灌回 [state]：否则界面要等下一轮轮询（默认 3 秒）
+     * 才看到改动，点完保存像是没生效。
+     */
+    suspend fun renameDevice(mac: String, nickname: String?) {
+        registry.rename(mac, nickname)
+        syncProfilesIntoState()
+    }
+
+    suspend fun setDeviceTags(mac: String, tags: List<String>) {
+        registry.setTags(mac, tags)
+        syncProfilesIntoState()
+    }
+
+    suspend fun setDeviceGroup(mac: String, group: String?) {
+        registry.setGroup(mac, group)
+        syncProfilesIntoState()
+    }
+
+    /** 把设备档案里的名字/标签/分组重新映射到当前在线列表上。 */
+    private suspend fun syncProfilesIntoState() {
+        val current = _state.value
+        if (current.clients.isEmpty()) return
+
+        val profiles = registry.snapshot()
+        _state.value = current.copy(
+            clients = current.clients.map { client ->
+                val profile = client.mac?.let { profiles[it] } ?: return@map client
+                client.copy(
+                    name = profile.displayName,
+                    kind = profile.kind,
+                    kindEvidence = profile.kindEvidence,
+                    modelIdentifier = profile.modelIdentifier,
+                    tags = profile.tagList,
+                    groupName = profile.groupName,
+                )
+            }
+        )
+    }
+    suspend fun deviceGroups(): List<String> = registry.groups()
+    suspend fun deviceProfiles(): Map<String, DeviceProfile> = registry.snapshot()
+
+    /**
+     * 按用户偏好开关 tethering 硬件加速。
+     * 关掉它，转发流量才会经过 netfilter，分设备统计才有数。
+     */
+    private suspend fun applyOffloadPreference(config: HotspotConfig) {
+        val value = if (config.preciseClientTraffic) 1 else 0
+        runCatching {
+            RootShell.exec("settings put global tether_offload_disabled $value 2>/dev/null")
+        }
+    }
+
+    private fun setBusy(busy: Boolean) {
+        _state.value = _state.value.copy(status = _state.value.status.copy(busy = busy))
+    }
+
+    /** 刷新 SIM 卡状态并写入 [state]。 */
+    private suspend fun refreshSims() {
+        if (RootShell.isBackingOff()) return
+        val cards = sims.refresh()
+        _state.value = _state.value.copy(sims = sims.cards)
+        cards.forEach { Logx.w("SIM ${it.subId}（${it.carrierName}）已达流量上限并断网") }
+    }
+
+    /** SIM 卡管控入口，供界面与 Web 调用。改完立刻回读，界面不用等下一轮。 */
+    suspend fun setSimDataEnabled(subId: Int, enabled: Boolean): SimActionResult =
+        sims.setDataEnabled(subId, enabled).also { refreshSimsNow() }
+
+    suspend fun setSimPreference(
+        subId: Int,
+        slotIndex: Int,
+        preference: NetworkPreference,
+    ): SimActionResult = sims.setPreference(subId, slotIndex, preference).also { refreshSimsNow() }
+
+    suspend fun setDefaultDataSim(subId: Int): SimActionResult =
+        sims.setDefaultData(subId).also { refreshSimsNow() }
+
+    suspend fun updateSimQuota(
+        subId: Int,
+        enabled: Boolean? = null,
+        limitBytes: Long? = null,
+        period: com.hotspotgate.app.data.QuotaPeriod? = null,
+        resetDay: Int? = null,
+    ) {
+        sims.updateQuota(subId, enabled, limitBytes, period, resetDay)
+        refreshSimsNow()
+    }
+
+    suspend fun setSimUsage(subId: Int, bytes: Long) {
+        sims.setUsage(subId, bytes)
+        refreshSimsNow()
+    }
+
+    suspend fun resetSimUsage(subId: Int) {
+        sims.resetUsage(subId)
+        refreshSimsNow()
+    }
+
+    suspend fun restoreSimData(subId: Int): SimActionResult =
+        sims.restoreData(subId).also { refreshSimsNow() }
+
+    private suspend fun refreshSimsNow() {
+        runCatching {
+            sims.refresh()
+            _state.value = _state.value.copy(sims = sims.cards)
+        }
+    }
+
+    /** 供 Web 后台读取当前完整状态的快照。 */
+    fun snapshot(): GateState = _state.value
+}

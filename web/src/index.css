@@ -1,0 +1,178 @@
+@import 'tailwindcss';
+
+/*
+ * shadcn/ui 的 token，base color 取 stone。
+ * 这组值和 App 端 Compose 的 HgColors 是同一份，保证两端观感一致（需求 F-44）。
+ */
+@theme {
+  --color-background: #fafaf9;
+  --color-foreground: #1c1917;
+
+  --color-card: #ffffff;
+  --color-card-foreground: #1c1917;
+
+  --color-popover: #ffffff;
+  --color-popover-foreground: #1c1917;
+
+  --color-primary: #1c1917;
+  --color-primary-foreground: #fafaf9;
+
+  --color-secondary: #f5f5f4;
+  --color-secondary-foreground: #1c1917;
+
+  --color-muted: #f5f5f4;
+  --color-muted-foreground: #78716c;
+
+  --color-accent: #f5f5f4;
+  --color-accent-foreground: #1c1917;
+
+  --color-destructive: #dc2626;
+  --color-destructive-foreground: #fafaf9;
+
+  --color-border: #e7e5e4;
+  --color-input: #e7e5e4;
+  --color-ring: #a8a29e;
+
+  /* 状态点：绿=正常，琥珀=警告，红=错误 */
+  --color-success: #16a34a;
+  --color-success-soft: #f0fdf4;
+  --color-warning: #d97706;
+  --color-warning-soft: #fffbeb;
+  --color-danger: #dc2626;
+  --color-danger-soft: #fef2f2;
+
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-2xl: 0.875rem;
+
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}
+
+@layer base {
+  /* Tailwind v4 的默认边框色是 currentColor，这里改回 token 里的浅灰 */
+  *,
+  ::after,
+  ::before {
+    border-color: var(--color-border);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  /* 数字读数用等高数字，刷新时不会左右跳动 */
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* ---------- 动效 ---------- */
+
+@keyframes hg-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes hg-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/*
+ * 只动 scale 这个「独立变换属性」，绝对不要在这里写 transform。
+ *
+ * Tailwind v4 的 -translate-x-1/2 生成的是 CSS 独立 translate 属性，
+ * 而 translate 和 transform 是两个会**叠加**的属性：keyframes 里再写一遍
+ * transform: translate(-50%,-50%)，位移就变成 -100%，弹窗直接飞到左上角，
+ * 动画结束 transform 消失又弹回中心——看起来就是「从左上角冒出来」。
+ *
+ * 用独立的 scale 属性就没这问题：它和 translate 各管各的，
+ * 缩放原点也仍是元素中心。
+ */
+@keyframes hg-dialog-in {
+  from { opacity: 0; scale: 0.96; }
+  to { opacity: 1; scale: 1; }
+}
+
+@keyframes hg-dialog-out {
+  from { opacity: 1; scale: 1; }
+  to { opacity: 0; scale: 0.97; }
+}
+
+/* 弹窗进场略慢、出场略快，符合「来得从容、走得干脆」的手感 */
+.hg-overlay[data-state='open'] { animation: hg-fade-in 180ms ease-out; }
+.hg-overlay[data-state='closed'] { animation: hg-fade-out 140ms ease-in forwards; }
+.hg-dialog[data-state='open'] { animation: hg-dialog-in 200ms cubic-bezier(0.16, 1, 0.3, 1); }
+.hg-dialog[data-state='closed'] { animation: hg-dialog-out 130ms ease-in forwards; }
+
+/* 提前把弹窗提升为合成层，省掉动画第一帧的图层准备，开合才跟手 */
+.hg-dialog,
+.hg-overlay {
+  will-change: scale, opacity;
+  backface-visibility: hidden;
+}
+
+/* 折叠面板：高度由 Radix 量好后写进 CSS 变量，这里只管补间 */
+@keyframes hg-collapse-down {
+  from { height: 0; opacity: 0; }
+  to { height: var(--radix-collapsible-content-height); opacity: 1; }
+}
+
+@keyframes hg-collapse-up {
+  from { height: var(--radix-collapsible-content-height); opacity: 1; }
+  to { height: 0; opacity: 0; }
+}
+
+.hg-collapsible[data-state='open'] {
+  animation: hg-collapse-down 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hg-collapsible[data-state='closed'] {
+  animation: hg-collapse-up 200ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* 首屏元素依次浮入，避免所有卡片同时"啪"地出现 */
+@keyframes hg-enter {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+
+.hg-enter {
+  animation: hg-enter 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* 数值刷新时轻微提亮一下，让人注意到它变了但不会被晃到 */
+@keyframes hg-tick {
+  0% { opacity: 0.45; }
+  100% { opacity: 1; }
+}
+
+.hg-tick {
+  animation: hg-tick 320ms ease-out;
+}
+
+/* 尊重系统的"减弱动态效果"设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
