@@ -127,6 +127,7 @@ fun HotspotGateAppScreen(
                             onResetDraft = viewModel::resetDraft,
                             onResetQuota = viewModel::resetQuota,
                             onRestoreMobileData = viewModel::restoreMobileData,
+                            onSaveWebAuth = viewModel::saveWebAuth,
                         )
                     }
                 }

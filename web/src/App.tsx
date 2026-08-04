@@ -3,6 +3,7 @@ import {
   Activity,
   ChevronDown,
   Loader2,
+  LogOut,
   MonitorSmartphone,
   QrCode,
   SignalHigh,
@@ -12,6 +13,7 @@ import {
 import { AnimatedNumber } from '@/components/AnimatedNumber'
 import { DeviceCard } from '@/components/DeviceCard'
 import { DeviceEditDialog } from '@/components/DeviceEditDialog'
+import { LoginScreen } from '@/components/LoginScreen'
 import { HotspotSettingsDialog } from '@/components/HotspotSettingsDialog'
 import { QuotaCard } from '@/components/QuotaCard'
 import { SimCard } from '@/components/SimCard'
@@ -41,6 +43,10 @@ import { useGateStream } from '@/hooks/useGateStream'
 import {
   disableHotspot,
   restartHotspot,
+  fetchAuthRequired,
+  fetchState,
+  logout,
+  UnauthorizedError,
   fetchHistory,
   fetchUsage,
   RANGE_LABELS,
@@ -66,6 +72,41 @@ export default function App() {
   const [restartOpen, setRestartOpen] = useState(false)
   const [restarting, setRestarting] = useState(false)
 
+  /**
+   * 认证门。
+   *
+   * checking 阶段什么都不画：先问后台开没开访问控制，开了就再探一次会话是否还有效。
+   * 少了这一步，页面会先闪一下登录框再被面板顶掉——已经登录过的人每次刷新都看一眼登录页。
+   */
+  const [gate, setGate] = useState<'checking' | 'login' | 'ready'>('checking')
+  const [authRequired, setAuthRequired] = useState(false)
+
+  useEffect(() => {
+    let disposed = false
+    void (async () => {
+      try {
+        const required = await fetchAuthRequired()
+        if (disposed) return
+        setAuthRequired(required)
+        if (!required) {
+          setGate('ready')
+          return
+        }
+        // 开着访问控制：拉一次状态探会话，401 就是要登录
+        await fetchState()
+        if (!disposed) setGate('ready')
+      } catch (e) {
+        if (disposed) return
+        // 除了 401 之外的错误（比如后台还没起来）不该把人挡在登录页，
+        // 让面板自己去显示「连接不上后台」更准确
+        setGate(e instanceof UnauthorizedError ? 'login' : 'ready')
+      }
+    })()
+    return () => {
+      disposed = true
+    }
+  }, [])
+
   // 任一弹窗开着就暂停实时刷新，把主线程留给动画
   const { state, error, live, refresh } = useGateStream(
     Boolean(editing) ||
@@ -74,6 +115,10 @@ export default function App() {
       confirmOpen ||
       settingsOpen ||
       restartOpen,
+    {
+      enabled: gate === 'ready',
+      onUnauthorized: () => setGate('login'),
+    },
   )
 
   const confirmDisable = async () => {
@@ -106,9 +151,32 @@ export default function App() {
     }
   }
 
+  const signOut = async () => {
+    // 服务端作废失败也照样回登录页：本地已经不该再显示数据了
+    await logout().catch(() => undefined)
+    setGate('login')
+  }
+
+  if (gate === 'checking') {
+    return <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12" />
+  }
+
+  if (gate === 'login') {
+    return (
+      <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
+        <LoginScreen
+          onSuccess={() => {
+            setGate('ready')
+            void refresh(true)
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="mx-auto w-full max-w-3xl px-4 py-8 sm:px-6 sm:py-12">
-      <Header state={state} live={live} />
+      <Header state={state} live={live} canSignOut={authRequired} onSignOut={signOut} />
 
       {error && (
         <Alert variant="danger" className="hg-enter mb-5">
@@ -258,7 +326,17 @@ export default function App() {
   )
 }
 
-function Header({ state, live }: { state: GateState | null; live: boolean }) {
+function Header({
+  state,
+  live,
+  canSignOut,
+  onSignOut,
+}: {
+  state: GateState | null
+  live: boolean
+  canSignOut: boolean
+  onSignOut: () => void
+}) {
   const online = Boolean(state?.hotspot.enabled)
   const tone = !state ? 'bg-muted-foreground' : online ? 'bg-success' : 'bg-danger'
   const text = !state ? '连接中' : online ? '热点运行中' : '热点已关闭'
@@ -277,9 +355,18 @@ function Header({ state, live }: { state: GateState | null; live: boolean }) {
         </div>
       </div>
 
-      <div className="inline-flex items-center gap-2 rounded-full border bg-card px-3 py-1.5">
-        <span className={cn('size-[7px] rounded-full', tone, live && online && 'animate-pulse')} />
-        <span className="text-xs">{text}</span>
+      <div className="flex items-center gap-2">
+        <div className="inline-flex items-center gap-2 rounded-full border bg-card px-3 py-1.5">
+          <span className={cn('size-[7px] rounded-full', tone, live && online && 'animate-pulse')} />
+          <span className="text-xs">{text}</span>
+        </div>
+        {/* 没开访问控制时不显示——那种状态下压根没有「登录」这回事 */}
+        {canSignOut && (
+          <Button variant="ghost" size="sm" onClick={onSignOut}>
+            <LogOut className="size-4" />
+            退出
+          </Button>
+        )}
       </div>
     </header>
   )

@@ -28,6 +28,10 @@ class SettingsRepository(private val context: Context) {
         val KEEP_ALIVE = booleanPreferencesKey("keep_hotspot_alive")
         val PRECISE_TRAFFIC = booleanPreferencesKey("precise_client_traffic")
         val WEB_PORT = intPreferencesKey("web_port")
+        val WEB_AUTH_ENABLED = booleanPreferencesKey("web_auth_enabled")
+        val WEB_AUTH_USERNAME = stringPreferencesKey("web_auth_username")
+        val WEB_AUTH_SALT = stringPreferencesKey("web_auth_salt")
+        val WEB_AUTH_HASH = stringPreferencesKey("web_auth_hash")
         val REFRESH_INTERVAL = longPreferencesKey("refresh_interval_ms")
         val LAST_AP_INTERFACE = stringPreferencesKey("last_ap_interface")
         val DESIRED_HOTSPOT_ON = booleanPreferencesKey("desired_hotspot_on")
@@ -74,6 +78,10 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.KEEP_ALIVE] = updated.keepHotspotAlive
             prefs[Keys.PRECISE_TRAFFIC] = updated.preciseClientTraffic
             prefs[Keys.WEB_PORT] = updated.webPort
+            prefs[Keys.WEB_AUTH_ENABLED] = updated.webAuthEnabled
+            prefs[Keys.WEB_AUTH_USERNAME] = updated.webAuthUsername
+            prefs[Keys.WEB_AUTH_SALT] = updated.webAuthSalt
+            prefs[Keys.WEB_AUTH_HASH] = updated.webAuthHash
             prefs[Keys.REFRESH_INTERVAL] = updated.refreshIntervalMs
             prefs[Keys.LAST_AP_INTERFACE] = updated.lastApInterface
             prefs[Keys.DESIRED_HOTSPOT_ON] = updated.desiredHotspotOn
@@ -100,6 +108,10 @@ class SettingsRepository(private val context: Context) {
             keepHotspotAlive = this[Keys.KEEP_ALIVE] ?: defaults.keepHotspotAlive,
             preciseClientTraffic = this[Keys.PRECISE_TRAFFIC] ?: defaults.preciseClientTraffic,
             webPort = this[Keys.WEB_PORT] ?: defaults.webPort,
+            webAuthEnabled = this[Keys.WEB_AUTH_ENABLED] ?: defaults.webAuthEnabled,
+            webAuthUsername = this[Keys.WEB_AUTH_USERNAME] ?: defaults.webAuthUsername,
+            webAuthSalt = this[Keys.WEB_AUTH_SALT] ?: defaults.webAuthSalt,
+            webAuthHash = this[Keys.WEB_AUTH_HASH] ?: defaults.webAuthHash,
             refreshIntervalMs = this[Keys.REFRESH_INTERVAL] ?: defaults.refreshIntervalMs,
             lastApInterface = this[Keys.LAST_AP_INTERFACE] ?: defaults.lastApInterface,
             desiredHotspotOn = this[Keys.DESIRED_HOTSPOT_ON] ?: defaults.desiredHotspotOn,

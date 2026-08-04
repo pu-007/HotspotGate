@@ -58,6 +58,12 @@ class WebServerController(private val context: Context) {
         }
     }
 
+    /** 改了用户名/密码或关掉访问控制时调用：让所有已登录的浏览器立刻掉线重登。 */
+    @Synchronized
+    fun revokeAllSessions() {
+        server?.revokeAllSessions()
+    }
+
     @Synchronized
     fun stop() {
         server?.let {

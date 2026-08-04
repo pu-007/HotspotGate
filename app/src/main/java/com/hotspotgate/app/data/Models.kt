@@ -54,6 +54,18 @@ data class HotspotConfig(
     val refreshIntervalMs: Long = 3_000L,
 
     /**
+     * Web 后台的登录凭据。
+     *
+     * 默认关着：一上来就要密码、而用户还没设过，人就被自己的后台锁在外面了。
+     * 但关着确实不安全——连上热点的人都能改 SSID——所以两端都会显眼地提示这件事。
+     */
+    val webAuthEnabled: Boolean = false,
+    val webAuthUsername: String = "admin",
+    /** Base64 的盐与 PBKDF2 派生值。明文密码不落库。 */
+    val webAuthSalt: String = "",
+    val webAuthHash: String = "",
+
+    /**
      * 流量配额。
      *
      * 统计口径是**经热点转发的总量**（AP 网卡上下行之和），也就是别人通过这台手机

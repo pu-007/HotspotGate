@@ -7,6 +7,8 @@ import com.hotspotgate.app.core.RootShell
 import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.GateState
 import com.hotspotgate.app.data.HotspotConfig
+import com.hotspotgate.app.web.WebAuth
+import com.hotspotgate.app.web.WebCredentials
 import com.hotspotgate.app.data.HotspotStatus
 import com.hotspotgate.app.data.SettingsRepository
 import com.hotspotgate.app.data.TrafficSnapshot
@@ -539,6 +541,67 @@ object HotspotManager {
         _state.value = _state.value.copy(webServerRunning = running, webServerError = error)
     }
 
+    /**
+     * 由前台服务注入：改了 Web 凭据后要让所有已登录的浏览器立刻掉线。
+     * 用回调而不是直接持有 WebServerController，免得 hotspot 包反过来依赖 web 包。
+     */
+    private var webSessionRevoker: (() -> Unit)? = null
+
+    fun registerWebSessionRevoker(block: () -> Unit) {
+        webSessionRevoker = block
+    }
+
+    /**
+     * 设置 Web 后台的登录凭据。
+     *
+     * [password] 传 null 表示不动密码——改用户名或只是开关一下时不必重输。
+     * 但**从未设过密码就想启用**是不行的，那等于开了一把没有钥匙的锁。
+     *
+     * 任何一次改动都会踢掉全部已登录会话：密码换了而旧 Cookie 还能用，
+     * 那这次「改密码」就没有真正生效。
+     */
+    suspend fun updateWebAuth(
+        enabled: Boolean,
+        username: String,
+        password: String?,
+    ): HotspotActionResult {
+        val current = settings.current()
+        val name = username.trim()
+
+        if (enabled) {
+            if (name.isEmpty()) return HotspotActionResult.Failure("用户名不能为空")
+            if (password == null && current.webAuthHash.isEmpty()) {
+                return HotspotActionResult.Failure("请先设置一个密码")
+            }
+            if (password != null && password.length < MIN_WEB_PASSWORD) {
+                return HotspotActionResult.Failure("密码至少 $MIN_WEB_PASSWORD 位")
+            }
+        }
+
+        val credentials = when {
+            password != null -> WebAuth.buildCredentials(name, password)
+            else -> WebCredentials(
+                enabled = enabled,
+                username = name,
+                salt = current.webAuthSalt,
+                hash = current.webAuthHash,
+            )
+        }
+
+        settings.update {
+            it.copy(
+                webAuthEnabled = enabled,
+                webAuthUsername = credentials.username.ifEmpty { name },
+                webAuthSalt = credentials.salt,
+                webAuthHash = credentials.hash,
+            )
+        }
+        _state.value = _state.value.copy(config = settings.current())
+        webSessionRevoker?.invoke()
+        Logx.i(if (enabled) "Web 后台访问控制已开启（用户 $name）" else "Web 后台访问控制已关闭")
+        return HotspotActionResult.Success(null)
+    }
+
     fun clearError() {
         _state.value = _state.value.copy(status = _state.value.status.copy(error = null))
     }
@@ -670,4 +733,7 @@ object HotspotManager {
 
     /** 供 Web 后台读取当前完整状态的快照。 */
     fun snapshot(): GateState = _state.value
+
+    /** Web 后台密码的最小长度。配合「连错 5 次锁 5 分钟」，8 位已经很难被猜到。 */
+    private const val MIN_WEB_PASSWORD = 8
 }

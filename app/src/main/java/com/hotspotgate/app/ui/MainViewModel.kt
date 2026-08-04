@@ -97,6 +97,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * 保存 Web 后台的登录凭据。
+     *
+     * [password] 传 null 表示不动密码——只改用户名或开关一下时不必重输。
+     */
+    fun saveWebAuth(enabled: Boolean, username: String, password: String?) {
+        viewModelScope.launch {
+            when (val result = HotspotManager.updateWebAuth(enabled, username, password)) {
+                is HotspotActionResult.Success ->
+                    post(if (enabled) "已开启后台登录" else "已关闭后台登录", isError = false)
+
+                is HotspotActionResult.Failure -> post(result.reason, isError = true)
+            }
+        }
+    }
+
     /** 手动重置流量配额并恢复移动数据。 */
     fun resetQuota() {
         viewModelScope.launch {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { fetchState, type GateState } from '@/lib/api'
+import { fetchState, UnauthorizedError, type GateState } from '@/lib/api'
 
 interface StreamResult {
   state: GateState | null
@@ -25,7 +25,18 @@ const POLL_INTERVAL_MS = 3000
  * 再加一个看门狗：超过 STALE_TIMEOUT_MS 没收到帧就自动转轮询——
  * SSE 有时会「连上了但不吐数据」，这种情况 onerror 是抓不到的。
  */
-export function useGateStream(paused = false): StreamResult {
+export function useGateStream(
+  paused = false,
+  options: {
+    /** false 时完全不发请求。未登录时用它把 SSE 和轮询彻底停掉，别刷一屏 401。 */
+    enabled?: boolean
+    /** 会话失效时回调，上层据此切回登录页。 */
+    onUnauthorized?: () => void
+  } = {},
+): StreamResult {
+  const { enabled = true, onUnauthorized } = options
+  const onUnauthorizedRef = useRef(onUnauthorized)
+  onUnauthorizedRef.current = onUnauthorized
   const [state, setState] = useState<GateState | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [live, setLive] = useState(false)
@@ -46,11 +57,17 @@ export function useGateStream(paused = false): StreamResult {
       setState(await fetchState())
       setError(null)
     } catch (e) {
+      if (e instanceof UnauthorizedError) {
+        // 会话过期了。这不是「连不上」，别拿网络错误糊弄用户——直接回登录页
+        onUnauthorizedRef.current?.()
+        return
+      }
       setError(e instanceof Error ? e.message : '无法连接到 HotspotGate')
     }
   }, [])
 
   useEffect(() => {
+    if (!enabled) return
     let disposed = false
     let source: EventSource | null = null
 
@@ -112,7 +129,7 @@ export function useGateStream(paused = false): StreamResult {
       stopPolling()
       if (watchdog.current !== null) window.clearInterval(watchdog.current)
     }
-  }, [refresh])
+  }, [refresh, enabled])
 
   return { state, error, live, refresh }
 }

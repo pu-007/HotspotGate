@@ -140,8 +140,22 @@ export const RANGE_LABELS: Record<TimeRange, string> = {
   '30d': '最近 30 天',
 }
 
+/**
+ * 会话失效。调用方据此把页面切回登录态，而不是弹一个「请求失败」了事。
+ *
+ * 保留服务端原文：登录接口的 401 说的是「用户名或密码不对」，
+ * 一律改写成「需要登录」的话，输错密码的人会看到一句驴唇不对马嘴的提示。
+ */
+export class UnauthorizedError extends Error {
+  constructor(message = '需要登录') {
+    super(message)
+    this.name = 'UnauthorizedError'
+  }
+}
+
 async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal, cache: 'no-store' })
+  if (response.status === 401) throw new UnauthorizedError()
   if (!response.ok) throw new Error(`请求 ${url} 返回 ${response.status}`)
   return (await response.json()) as T
 }
@@ -155,6 +169,7 @@ async function postJson(url: string, body?: unknown): Promise<void> {
   })
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
+    if (response.status === 401) throw new UnauthorizedError(payload?.error ?? undefined)
     throw new Error(payload?.error ?? `请求失败（${response.status}）`)
   }
 }
@@ -240,3 +255,14 @@ export const setSimQuota = (
     resetDay?: number
   },
 ) => postJson(`/api/sim/${subId}/quota`, payload)
+
+// —— 登录 ——
+
+/** 后台是否开着访问控制。未登录也能问，但它只回一个布尔值，不吐用户名。 */
+export const fetchAuthRequired = () =>
+  getJson<{ required: boolean }>('/api/auth/session').then((r) => r.required)
+
+export const login = (username: string, password: string) =>
+  postJson('/api/auth/login', { username, password })
+
+export const logout = () => postJson('/api/auth/logout')

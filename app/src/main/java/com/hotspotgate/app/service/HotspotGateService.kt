@@ -25,6 +25,7 @@ class HotspotGateService : LifecycleService() {
         HotspotManager.initialize(this, lifecycleScope)
         HotspotManager.markServiceStarted()
         webServer = WebServerController(applicationContext)
+        HotspotManager.registerWebSessionRevoker { webServer.revokeAllSessions() }
 
         // 必须在 onCreate 里尽快进前台，否则 Android 会以 ANR 方式杀掉服务。
         startForegroundCompat()

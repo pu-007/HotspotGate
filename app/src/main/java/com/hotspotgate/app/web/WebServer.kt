@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 import java.io.IOException
 
 /**
@@ -30,6 +31,7 @@ class WebServer(
 
     private val scope = CoroutineScope(Dispatchers.IO)
     private val sse = SseStream(scope)
+    private val sessions = SessionStore()
 
     /** 热点网段前缀，用于拒绝来自其它网络的请求。 */
     private val allowedPrefix: String = hostname.substringBeforeLast('.', "")
@@ -51,6 +53,15 @@ class WebServer(
 
         return runCatching {
             when {
+                // 登录接口本身不能要求登录，否则谁也进不来
+                uri == "/api/auth/session" -> authStateResponse()
+                uri == "/api/auth/login" -> handleLogin(session)
+                uri == "/api/auth/logout" -> handleLogout(session)
+
+                // 其余接口一律过闸。静态资源放行——前端要先加载出来才能画登录页，
+                // 而它本身不含任何数据，真正的数据都在 /api 后面。
+                uri.startsWith("/api/") && !isAuthorized(session) -> unauthorizedResponse()
+
                 uri == "/api/state" -> jsonResponse(StateJson.encode(HotspotManager.snapshot()))
                 uri == "/api/stream" -> streamResponse()
                 uri == "/api/qr.png" -> qrResponse()
@@ -71,6 +82,104 @@ class WebServer(
             )
         }
     }
+
+    /**
+     * 这次请求是否已登录。
+     *
+     * 没开认证就一律放行——用户还没设过密码，把他挡在自己的后台外面毫无道理。
+     */
+    private fun isAuthorized(session: IHTTPSession): Boolean {
+        val credentials = currentCredentials()
+        if (!credentials.active) return true
+        return sessions.isValid(readSessionToken(session))
+    }
+
+    /** 从 Cookie 头里取会话令牌。 */
+    private fun readSessionToken(session: IHTTPSession): String? {
+        val raw = session.headers["cookie"] ?: return null
+        return raw.split(';')
+            .map { it.trim() }
+            .firstOrNull { it.startsWith("$COOKIE_NAME=") }
+            ?.substringAfter('=')
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun currentCredentials(): WebCredentials {
+        val config = runBlocking { HotspotManager.currentConfig() }
+        return WebCredentials(
+            enabled = config.webAuthEnabled,
+            username = config.webAuthUsername,
+            salt = config.webAuthSalt,
+            hash = config.webAuthHash,
+        )
+    }
+
+    /** 前端用它决定画登录页还是画面板。未登录时**不能**把用户名吐出去。 */
+    private fun authStateResponse(): Response {
+        val credentials = currentCredentials()
+        return jsonResponse(JSONObject().put("required", credentials.active).toString())
+    }
+
+    private fun handleLogin(session: IHTTPSession): Response {
+        if (session.method != Method.POST) {
+            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
+        }
+
+        val credentials = currentCredentials()
+        if (!credentials.active) {
+            return jsonResponse(StateJson.error("后台没有开启访问控制"), Response.Status.BAD_REQUEST)
+        }
+
+        val ip = session.remoteIpAddress ?: "unknown"
+        if (sessions.isLockedOut(ip)) {
+            val seconds = sessions.lockoutRemainingMs(ip) / 1000
+            return jsonResponse(
+                StateJson.error("尝试次数过多，请 $seconds 秒后再试"),
+                Response.Status.FORBIDDEN,
+            )
+        }
+
+        val body = readJsonBody(session)
+        val username = body?.optStringOrNull("username").orEmpty()
+        val password = body?.optString("password").orEmpty()
+
+        // 用户名也走常量时间比较，理由和密码一样
+        val userOk = MessageDigest.isEqual(
+            username.toByteArray(Charsets.UTF_8),
+            credentials.username.toByteArray(Charsets.UTF_8),
+        )
+        if (!userOk || !WebAuth.verify(password, credentials)) {
+            sessions.recordFailure(ip)
+            Logx.w("Web 登录失败：$ip")
+            // 不区分「用户名错」和「密码错」，那等于白送攻击者一半答案
+            return jsonResponse(StateJson.error("用户名或密码不对"), Response.Status.UNAUTHORIZED)
+        }
+
+        sessions.recordSuccess(ip)
+        val token = sessions.issue()
+        Logx.i("Web 登录成功：$ip")
+        return jsonResponse(StateJson.ok()).apply {
+            // HttpOnly：脚本读不到，XSS 也偷不走
+            // SameSite=Strict：别的站点发过来的请求不带这个 Cookie，挡住 CSRF
+            addHeader(
+                "Set-Cookie",
+                "$COOKIE_NAME=$token; Path=/; HttpOnly; SameSite=Strict; Max-Age=$COOKIE_MAX_AGE",
+            )
+        }
+    }
+
+    private fun handleLogout(session: IHTTPSession): Response {
+        sessions.revoke(readSessionToken(session))
+        return jsonResponse(StateJson.ok()).apply {
+            addHeader("Set-Cookie", "$COOKIE_NAME=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
+        }
+    }
+
+    private fun unauthorizedResponse(): Response =
+        jsonResponse(StateJson.error("需要登录"), Response.Status.UNAUTHORIZED)
+
+    /** 改了用户名/密码或关掉认证时调用，让所有旧会话立刻作废。 */
+    fun revokeAllSessions() = sessions.revokeAll()
 
     /** 只放行同网段来源，双保险（绑定地址已经限制了一层）。 */
     private fun isAllowed(session: IHTTPSession): Boolean {
@@ -516,6 +625,8 @@ class WebServer(
         const val ASSET_ROOT = "web"
         /** 请求体上限。这些接口只收几个短字段，给 64KB 绰绰有余。 */
         const val MAX_BODY_BYTES = 64 * 1024
+        const val COOKIE_NAME = "hg_session"
+        const val COOKIE_MAX_AGE = 7 * 24 * 3600
     }
 }
 

@@ -38,6 +38,7 @@ import com.hotspotgate.app.ui.components.HgPasswordInput
 import com.hotspotgate.app.ui.components.HgSelect
 import com.hotspotgate.app.ui.components.HgSeparator
 import com.hotspotgate.app.ui.components.HgTone
+import com.hotspotgate.app.ui.theme.HgTheme
 import com.hotspotgate.app.ui.components.HgSwitchRow
 
 /** 配额输入框以 GB 为单位，内部一律按字节存。 */
@@ -56,6 +57,7 @@ fun SettingsScreen(
     onResetDraft: () -> Unit,
     onResetQuota: () -> Unit,
     onRestoreMobileData: () -> Unit,
+    onSaveWebAuth: (enabled: Boolean, username: String, password: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val saved = state.config
@@ -202,6 +204,15 @@ fun SettingsScreen(
                     )
                 }
             }
+        }
+
+        item {
+            WebAuthCard(
+                enabled = state.config.webAuthEnabled,
+                username = state.config.webAuthUsername,
+                hasPassword = state.config.webAuthHash.isNotEmpty(),
+                onSave = onSaveWebAuth,
+            )
         }
 
         item {
@@ -380,3 +391,114 @@ fun SettingsScreen(
         )
     }
 }
+
+/**
+ * Web 后台的访问控制。
+ *
+ * 独立于页面顶部那份「草稿 + 保存」：密码是**只写**的，回显不了，
+ * 混进草稿里会让「保存设置」这个动作偷偷带上改密码的副作用。
+ * 这张卡自己管自己的输入和保存。
+ */
+@Composable
+private fun WebAuthCard(
+    enabled: Boolean,
+    username: String,
+    hasPassword: Boolean,
+    onSave: (enabled: Boolean, username: String, password: String?) -> Unit,
+) {
+    val colors = HgTheme.colors
+
+    var wantEnabled by remember(enabled) { mutableStateOf(enabled) }
+    var name by remember(username) { mutableStateOf(username) }
+    var password by remember(enabled, username) { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
+    val needsFirstPassword = wantEnabled && !hasPassword && password.isEmpty()
+    val passwordTooShort = password.isNotEmpty() && password.length < MIN_WEB_PASSWORD
+    val nameEmpty = wantEnabled && name.isBlank()
+    val changed = wantEnabled != enabled || name.trim() != username || password.isNotEmpty()
+    val canSave = changed && !needsFirstPassword && !passwordTooShort && !nameEmpty
+
+    HgCard {
+        HgCardHeader(
+            title = "Web 后台访问控制",
+            description = "开启后，打开后台要先登录。改动会让所有已登录的浏览器重新登录。",
+        )
+
+        Column(modifier = Modifier.padding(top = 6.dp)) {
+            HgSwitchRow(
+                title = "需要登录",
+                description = "关着的话，连上热点的人都能打开后台、改你的 SSID 和密码",
+                checked = wantEnabled,
+                onCheckedChange = { wantEnabled = it },
+            )
+
+            if (!enabled) {
+                Box(modifier = Modifier.padding(top = 12.dp)) {
+                    HgAlert(
+                        message = "后台目前没有登录保护。连上这个热点的任何人都能打开它。",
+                        tone = HgTone.Warning,
+                    )
+                }
+            }
+
+            if (wantEnabled) {
+                HgSeparator()
+                Column(
+                    modifier = Modifier.padding(top = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    HgInput(
+                        value = name,
+                        onValueChange = { name = it.filter { ch -> !ch.isWhitespace() }.take(32) },
+                        label = "用户名",
+                        placeholder = "admin",
+                        errorText = "用户名不能为空".takeIf { nameEmpty },
+                    )
+
+                    HgPasswordInput(
+                        value = password,
+                        onValueChange = { password = it.take(64) },
+                        revealed = showPassword,
+                        onRevealChange = { showPassword = it },
+                        label = "密码",
+                        placeholder = if (hasPassword) "留空则不修改" else "至少 $MIN_WEB_PASSWORD 位",
+                        helperText = when {
+                            hasPassword -> "已设置过密码，留空保存即保持不变"
+                            else -> "至少 $MIN_WEB_PASSWORD 位"
+                        },
+                        errorText = when {
+                            passwordTooShort -> "密码至少 $MIN_WEB_PASSWORD 位"
+                            needsFirstPassword -> "第一次启用要先设一个密码"
+                            else -> null
+                        },
+                    )
+
+                    Text(
+                        text = "密码只存不可逆的哈希，忘了就只能在这里重设。" +
+                            "连续输错 5 次会锁定 5 分钟。",
+                        style = HgTheme.typography.caption,
+                        color = colors.mutedForeground,
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                HgButton(
+                    text = "保存",
+                    enabled = canSave,
+                    onClick = {
+                        onSave(wantEnabled, name.trim(), password.takeIf { it.isNotEmpty() })
+                        password = ""
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** 与 HotspotManager 里的校验保持一致。 */
+private const val MIN_WEB_PASSWORD = 8
