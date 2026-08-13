@@ -38,6 +38,8 @@ import com.hotspotgate.app.ui.components.HgCardHeader
 import com.hotspotgate.app.ui.components.HgEmptyState
 import com.hotspotgate.app.ui.components.HgSeparator
 import com.hotspotgate.app.ui.components.HgTone
+import com.hotspotgate.app.ui.SimAction
+import com.hotspotgate.app.ui.SimBusy
 import com.hotspotgate.app.ui.icons.LucideIcons
 import com.hotspotgate.app.ui.theme.HgRadius
 import com.hotspotgate.app.ui.theme.HgTheme
@@ -45,8 +47,10 @@ import com.hotspotgate.app.ui.theme.HgTheme
 @Composable
 fun SimScreen(
     state: GateState,
+    busy: Set<SimBusy>,
     onToggleData: (SimCard) -> Unit,
     onTogglePreference: (SimCard) -> Unit,
+    onRepairRadio: (SimCard) -> Unit,
     onSetDefaultData: (SimCard) -> Unit,
     onEditQuota: (SimCard) -> Unit,
     onEditUsage: (SimCard) -> Unit,
@@ -81,8 +85,10 @@ fun SimScreen(
             SimCardItem(
                 sim = sim,
                 soleCard = state.sims.size == 1,
+                busy = busy,
                 onToggleData = { onToggleData(sim) },
                 onTogglePreference = { onTogglePreference(sim) },
+                onRepairRadio = { onRepairRadio(sim) },
                 onSetDefaultData = { onSetDefaultData(sim) },
                 onEditQuota = { onEditQuota(sim) },
                 onEditUsage = { onEditUsage(sim) },
@@ -113,8 +119,10 @@ private inline fun <T> androidx.compose.foundation.lazy.LazyListScope.items(
 private fun SimCardItem(
     sim: SimCard,
     soleCard: Boolean,
+    busy: Set<SimBusy>,
     onToggleData: () -> Unit,
     onTogglePreference: () -> Unit,
+    onRepairRadio: () -> Unit,
     onSetDefaultData: () -> Unit,
     onEditQuota: () -> Unit,
     onEditUsage: () -> Unit,
@@ -122,6 +130,10 @@ private fun SimCardItem(
 ) {
     val colors = HgTheme.colors
     val typography = HgTheme.typography
+
+    fun running(action: SimAction) = SimBusy(sim.subId, action) in busy
+    // 这几个操作都在改同一张卡的联网状态，一次只该有一个在跑
+    val anyRunning = busy.any { it.subId == sim.subId }
 
     HgCard {
         Row(
@@ -174,6 +186,39 @@ private fun SimCardItem(
                     tone = HgTone.Danger,
                     actionText = "恢复上网",
                     onAction = onRestoreData,
+                    actionLoading = running(SimAction.Restore),
+                    actionEnabled = !anyRunning,
+                )
+            }
+        }
+
+        // 信号明显不对劲的两种情形，各自配一个能直接点的解法。
+        // 制式缺失比 5G 弱信号更要紧——那是配置坏了，先说那个。
+        when {
+            sim.radioDegraded -> Box(modifier = Modifier.padding(top = 12.dp)) {
+                HgAlert(
+                    title = "可用制式不全，信号会吃亏",
+                    message = "这张卡现在只开着 ${sim.radioSummary}，比出厂配置少。" +
+                        "少了回落档位，主用制式一弱就没得退，信号和稳定性都会明显变差。",
+                    tone = HgTone.Warning,
+                    actionText = "补回制式",
+                    onAction = onRepairRadio,
+                    actionLoading = running(SimAction.RepairRadio),
+                    actionEnabled = !anyRunning,
+                )
+            }
+
+            sim.weakOn5g -> Box(modifier = Modifier.padding(top = 12.dp)) {
+                HgAlert(
+                    title = "5G 覆盖到这里已经很勉强",
+                    message = "格数是按 dBm 统一算的，跟 4G 一把尺子，所以这一格是真弱——" +
+                        "5G 基站密度本来就不如 4G。挪个位置通常比换制式管用；" +
+                        "要是挪不了，锁 4G 会更稳一些。",
+                    tone = HgTone.Warning,
+                    actionText = "锁定 4G",
+                    onAction = onTogglePreference,
+                    actionLoading = running(SimAction.Preference),
+                    actionEnabled = !anyRunning,
                 )
             }
         }
@@ -232,6 +277,8 @@ private fun SimCardItem(
                 onClick = onTogglePreference,
                 variant = HgButtonVariant.Outline,
                 size = HgButtonSize.Small,
+                enabled = !anyRunning,
+                loading = running(SimAction.Preference),
             )
             if (!soleCard && !sim.isDefaultData) {
                 HgButton(
@@ -239,6 +286,8 @@ private fun SimCardItem(
                     onClick = onSetDefaultData,
                     variant = HgButtonVariant.Outline,
                     size = HgButtonSize.Small,
+                    enabled = !anyRunning,
+                    loading = running(SimAction.DefaultData),
                 )
             }
             if (!sim.breached) {
@@ -247,6 +296,8 @@ private fun SimCardItem(
                     onClick = onToggleData,
                     variant = HgButtonVariant.Outline,
                     size = HgButtonSize.Small,
+                    enabled = !anyRunning,
+                    loading = running(SimAction.Data),
                 )
             }
             HgButton(

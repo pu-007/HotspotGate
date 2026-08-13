@@ -32,6 +32,40 @@ enum class NetworkGeneration(val label: String) {
     }
 }
 
+/**
+ * 信号格数的统一口径。
+ *
+ * 系统给的 level 不能直接用——它按 carrier config 里的阈值算，而那些阈值各家各调，
+ * 同一台机器上不同制式甚至不是一把尺子。测试机（LineageOS / alioth）实测：
+ *
+ * ```
+ * LTE  lte_rsrp_thresholds_int_array      = -128 -118 -108 -98
+ * 5G   5g_nr_ssrsrp_thresholds_int_array  = -110  -90  -80 -65
+ * ```
+ *
+ * LTE 那套比 AOSP 默认（-115/-105/-95/-85）整整放宽了 13 dB，NR 却是标准值。
+ * 结果就是同一个物理强度，走 4G 显示三格，走 5G 只剩一格——用户看到的
+ * 「开了数据的卡信号突然变得非常差」就是这么来的。同位置实测下行 5 Mbps / 57 ms（5G SA）
+ * 对 6.6 Mbps / 58 ms（4G），可用性几乎没差别，差的全在格数上。
+ *
+ * 所以这里自己按 dBm 分档。LTE 的 RSRP 和 NR 的 SS-RSRP 物理含义一致，
+ * 都是参考信号接收功率，本来就该同尺同量；2G/3G 的 rssi、rscp 量级也接近，一并共用。
+ */
+object SignalScale {
+
+    /** 每一格的下限，从「极好」往下排。 */
+    private val THRESHOLDS = intArrayOf(-85, -95, -105, -115)
+
+    /** dBm 读不到时返回 null，由调用方决定退回系统给的值。 */
+    fun levelOf(dbm: Int?): Int? {
+        if (dbm == null) return null
+        THRESHOLDS.forEachIndexed { index, floor ->
+            if (dbm >= floor) return 4 - index
+        }
+        return 0
+    }
+}
+
 /** 用户可以为某张卡设定的优先网络。 */
 enum class NetworkPreference(val label: String, val description: String) {
     PREFER_5G("5G 优先", "有 5G 信号就用 5G"),
@@ -84,6 +118,10 @@ data class SimCard(
     val dataEnabled: Boolean = true,
     /** 用户为这张卡选的优先网络。 */
     val preference: NetworkPreference = NetworkPreference.PREFER_5G,
+    /** 制式清单比出厂默认少了东西——这张卡少了几档回落，信号会明显吃亏。 */
+    val radioDegraded: Boolean = false,
+    /** 当前开着哪些制式，例如「2G/3G/4G/5G」。 */
+    val radioSummary: String = "",
 
     /** 本周期已用流量（这张卡的全部移动数据，含手机自用）。 */
     val consumedBytes: Long = 0L,
@@ -99,6 +137,18 @@ data class SimCard(
 
     val usedRatio: Float
         get() = if (limitBytes <= 0) 0f else (consumedBytes.toFloat() / limitBytes).coerceIn(0f, 1f)
+
+    /**
+     * 驻在 5G 上，而且是**真的**弱——按统一口径也只剩一格。
+     *
+     * 格数已经不受制式口径影响了（见 [SignalScale]），所以这里为真时是物理覆盖的问题：
+     * 5G 基站密度远不如 4G，边缘位置常有「显示 5G、实际贴边」。这种时候锁 4G 往往更稳，
+     * 但那是用户的取舍，界面只负责把情况说清楚。
+     */
+    val weakOn5g: Boolean
+        get() = generation == NetworkGeneration.NR &&
+            preference == NetworkPreference.PREFER_5G &&
+            signalLevel <= 1
 
     /** 信号强度的文字描述，给读不懂 dBm 的人看。 */
     val signalLabel: String

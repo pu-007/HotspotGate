@@ -12,10 +12,22 @@ import com.hotspotgate.app.sim.SimActionResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** 一次性提示（Snackbar 之类）。 */
 data class UiMessage(val text: String, val isError: Boolean, val id: Long)
+
+/** SIM 卡上那几个会真正改变联网状态的操作。 */
+enum class SimAction { Data, Preference, DefaultData, Restore, RepairRadio }
+
+/**
+ * 一个正在执行的 SIM 操作。
+ *
+ * 这些操作都要绕到 root 侧去调 telephony binder，再等系统把状态落定，
+ * 慢的时候好几秒。没有 loading 的话按钮点下去毫无反应，看着就像卡死了。
+ */
+data class SimBusy(val subId: Int, val action: SimAction)
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -27,6 +39,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 设置页里正在编辑、尚未保存的草稿。null 表示还没开始编辑。 */
     private val _draft = MutableStateFlow<HotspotConfig?>(null)
     val draft: StateFlow<HotspotConfig?> = _draft.asStateFlow()
+
+    /** 正在执行的 SIM 操作，界面据此给对应按钮转圈。 */
+    private val _busySims = MutableStateFlow<Set<SimBusy>>(emptySet())
+    val busySims: StateFlow<Set<SimBusy>> = _busySims.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -134,21 +150,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // —— SIM 卡管控。每个操作都会真实改变联网状态，所以结果一律给用户回执 ——
 
     fun toggleSimData(subId: Int, enabled: Boolean) = runSimAction(
+        subId = subId,
+        action = SimAction.Data,
         success = if (enabled) "已开启该卡数据" else "已断开该卡数据",
     ) { HotspotManager.setSimDataEnabled(subId, enabled) }
 
     fun toggleSimPreference(subId: Int, slotIndex: Int, preference: NetworkPreference) =
-        runSimAction(success = "已切换为${preference.label}") {
+        runSimAction(subId, SimAction.Preference, "已切换为${preference.label}") {
             HotspotManager.setSimPreference(subId, slotIndex, preference)
         }
 
-    fun setDefaultDataSim(subId: Int) = runSimAction(success = "已切换数据卡") {
-        HotspotManager.setDefaultDataSim(subId)
-    }
+    /**
+     * 把缺失的制式补回来。
+     *
+     * 下发的偏好跟现在一样，变的只是基准——重新按出厂默认算一遍掩码，
+     * 被弄丢的 2G/3G 回落就回来了。
+     */
+    fun repairSimRadio(subId: Int, slotIndex: Int, preference: NetworkPreference) =
+        runSimAction(subId, SimAction.RepairRadio, "已补回可用制式") {
+            HotspotManager.setSimPreference(subId, slotIndex, preference)
+        }
 
-    fun restoreSimData(subId: Int) = runSimAction(success = "已恢复上网") {
-        HotspotManager.restoreSimData(subId)
-    }
+    fun setDefaultDataSim(subId: Int) =
+        runSimAction(subId, SimAction.DefaultData, "已切换数据卡") {
+            HotspotManager.setDefaultDataSim(subId)
+        }
+
+    fun restoreSimData(subId: Int) =
+        runSimAction(subId, SimAction.Restore, "已恢复上网") {
+            HotspotManager.restoreSimData(subId)
+        }
 
     /** 校准已用量。传 0 就是清零——界面上走的是「填数字再保存」，本身即确认。 */
     fun setSimUsage(subId: Int, bytes: Long) {
@@ -177,13 +208,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun runSimAction(success: String, block: suspend () -> SimActionResult) {
+    private fun runSimAction(
+        subId: Int,
+        action: SimAction,
+        success: String,
+        block: suspend () -> SimActionResult,
+    ) {
         viewModelScope.launch {
-            when (val result = runCatching { block() }.getOrElse {
-                SimActionResult.Failure(it.message ?: "操作失败")
-            }) {
-                is SimActionResult.Success -> post(success, isError = false)
-                is SimActionResult.Failure -> post(result.reason, isError = true)
+            val marker = SimBusy(subId, action)
+            _busySims.update { it + marker }
+            try {
+                when (val result = runCatching { block() }.getOrElse {
+                    SimActionResult.Failure(it.message ?: "操作失败")
+                }) {
+                    is SimActionResult.Success -> post(success, isError = false)
+                    is SimActionResult.Failure -> post(result.reason, isError = true)
+                }
+            } finally {
+                // 失败、取消都得把转圈停掉，否则按钮就永久禁用了
+                _busySims.update { it - marker }
             }
         }
     }

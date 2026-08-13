@@ -2,11 +2,13 @@ package com.hotspotgate.app.hotspot
 
 import android.content.Context
 import com.hotspotgate.app.core.Logx
-import com.hotspotgate.app.core.RootShell
 import com.hotspotgate.app.data.HotspotConfig
 import com.hotspotgate.app.data.QuotaPeriod
 import com.hotspotgate.app.data.db.GateDatabase
 import com.hotspotgate.app.data.db.QuotaState
+import com.hotspotgate.app.sim.SimActionResult
+import com.hotspotgate.app.sim.SimController
+import com.hotspotgate.app.sim.SimReader
 import java.util.Calendar
 
 /** 配额当前状况，给界面用。 */
@@ -30,9 +32,8 @@ data class QuotaSnapshot(
  * 统计口径是**经热点转发的总量**（AP 网卡上下行之和）。累计值落库，
  * 所以热点重开、手机重启都不会清零。
  *
- * 达到上限后执行 `svc data disable` 关闭移动数据：热点本身不关，
- * 已连接的设备仍在局域网里，只是没有外网——这样比直接断 Wi-Fi 温和得多，
- * 用户还能打开 Web 后台看到发生了什么。
+ * 达到上限后逐卡关闭移动数据：热点本身不关，已连接的设备仍在局域网里，
+ * 只是没有外网——这样比直接断 Wi-Fi 温和得多，用户还能打开 Web 后台看到发生了什么。
  */
 class QuotaManager(context: Context) {
 
@@ -144,14 +145,32 @@ class QuotaManager(context: Context) {
         cached = updated
     }
 
-    private suspend fun disableMobileData() {
-        val result = RootShell.exec("svc data disable 2>&1")
-        if (!result.ok) Logx.w("关闭移动数据失败：${result.text.take(120)}")
-    }
+    private suspend fun disableMobileData() = setMobileData(enabled = false)
 
-    private suspend fun restoreMobileData() {
-        val result = RootShell.exec("svc data enable 2>&1")
-        if (!result.ok) Logx.w("恢复移动数据失败：${result.text.take(120)}")
+    private suspend fun restoreMobileData() = setMobileData(enabled = true)
+
+    /**
+     * 逐卡开关移动数据。
+     *
+     * 这里是**总量**熔断，所以每张卡都要动。以前用的是 `svc data disable`，
+     * 那条命令只认默认数据卡——双卡时另一张卡照样在跑流量，熔断等于漏了一半。
+     */
+    private suspend fun setMobileData(enabled: Boolean) {
+        val subIds = runCatching { SimReader.read().map { it.subId } }
+            .getOrElse {
+                Logx.w("读取 SIM 列表失败，无法逐卡开关移动数据", it)
+                emptyList()
+            }
+        if (subIds.isEmpty()) {
+            Logx.w("没有读到任何 SIM，移动数据${if (enabled) "恢复" else "熔断"}未执行")
+            return
+        }
+        subIds.forEach { subId ->
+            val outcome = SimController.setDataEnabled(subId, enabled)
+            if (outcome is SimActionResult.Failure) {
+                Logx.w("SIM $subId 移动数据${if (enabled) "恢复" else "关闭"}失败：${outcome.reason}")
+            }
+        }
     }
 
     /** 按配置算出当前周期的起点。 */

@@ -63,6 +63,7 @@ fun HotspotGateAppScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
+    val busySims by viewModel.busySims.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var confirmDisable by remember { mutableStateOf(false) }
@@ -101,6 +102,7 @@ fun HotspotGateAppScreen(
 
                     2 -> com.hotspotgate.app.ui.screens.SimScreen(
                         state = state,
+                        busy = busySims,
                         onToggleData = { viewModel.toggleSimData(it.subId, !it.dataEnabled) },
                         onTogglePreference = { sim ->
                             val next =
@@ -110,6 +112,10 @@ fun HotspotGateAppScreen(
                                     com.hotspotgate.app.sim.NetworkPreference.PREFER_5G
                                 }
                             viewModel.toggleSimPreference(sim.subId, sim.slotIndex, next)
+                        },
+                        // 重新下发当前偏好即可——基准取的是出厂默认，缺的制式顺带就补回来了
+                        onRepairRadio = { sim ->
+                            viewModel.repairSimRadio(sim.subId, sim.slotIndex, sim.preference)
                         },
                         onSetDefaultData = { viewModel.setDefaultDataSim(it.subId) },
                         onEditQuota = { quotaSim = it },

@@ -277,9 +277,20 @@ Web 服务只绑定在热点网卡的 IP 上，并且会拒绝非本网段来源
 AOSP 里的校验是 `bitmaskString.matches("[01]+")`，要的是 `10101001110000100` 这种二进制串。
 传错只会得到一句 `No valid NETWORK_TYPES_BITMASK`。
 
-而且不能凭空构造一份制式清单下发，那会把设备原本支持的制式改没。正确做法是读出当前掩码
-（`dumpsys isub` 的 `allowedNetworkTypesForReasons=user=NNN`），只增删 NR 那一位（`1 shl 19`）。
+而且不能凭空构造一份制式清单下发，那会把设备原本支持的制式改没。
 `-s` 跟的是**卡槽号**不是 subId（传错会得到 `N is not a valid SLOT_ID`）。
+
+**基准要取出厂默认，不能取当前值**。这一版栽过：原来是读出当前掩码
+（`dumpsys isub` 的 `allowedNetworkTypesForReasons=user=NNN`）再增删 NR 那一位（`1 shl 19`），
+听着很稳妥，实际上只要当前值本身是坏的，坏就会被一路固化，而且越改越坏。
+测试机上联通卡的掩码是 `538744` = CDMA/EVDO/1xRTT/EVDO_B/EHRPD/LTE/NR，
+一位 GSM/WCDMA 都没有——联通是 GSM/WCDMA 系的运营商，这等于把它的 2G/3G 回落整个砍掉。
+在这个基准上再点一次「锁定 4G」，这张卡就只剩 LTE 一根独苗了。
+
+出厂默认写在 `ro.telephony.default_network` 里，按卡槽逗号分隔（这台机器是 `26,26`），
+值是 `RILConstants.NETWORK_MODE_*` 的模式号，按 AOSP `RadioAccessFamily` 的分组展开即得掩码：
+模式 26（`NR_LTE_GSM_WCDMA`）正好是 `578439`，同机广电卡就是这个值。
+以它为基准只改 NR 一位，切换制式时顺带就把被弄脏的卡修回来了。
 
 **别碰 `Settings.Global.preferred_network_mode`**。这一版踩过：它在现代 Android 上已经是遗留物，
 谁都能写、写了也不改变实际制式，而真正生效的只有上面那个掩码。当时读它当界面状态、
@@ -288,6 +299,52 @@ AOSP 里的校验是 `bitmaskString.matches("[01]+")`，要的是 `1010100111000
 掩码里 NR 位却是 1。界面读了其中一个，于是切换「点了没反应」。
 读写认准掩码这一处就不会打架，下发后再回读校验一次 NR 位，不一致就如实报错，
 不要让界面显示成功而实际没动。
+
+### 有些事 shell 干不了，得走 binder
+
+**切默认数据卡、开关某一张卡的移动数据，没有任何 shell 命令能做。**
+`cmd phone` 的子命令里没有，`svc data` 压根不看 subId、永远打在默认数据卡上。
+而 `settings put global multi_sim_data_call` / `mobile_data<subId>` 写的是系统单向落盘的**镜像值**：
+写进去不触发任何切换，系统内存里的 `defaultDataSubId` 纹丝不动。
+
+这两条错法凑一块，效果比不生效更糟：
+
+- 「设为数据卡」写完 settings 再回读**同一个** settings，写完必然一致，于是**永远返回成功**。
+  测试机上因此长期停在 `multi_sim_data_call=1` 而 `defaultDataSubId=2` 的打架状态——
+  界面说切好了，实际一直是另一张卡在供网。
+- 「断开数据」给副卡点一下，被 `svc data disable` 断掉的是正在给热点供网的主卡。
+  按卡设的流量上限走的也是这个方法，熔断同样误伤。
+
+正解是调 `ISub.setDefaultDataSubId` 和 `ITelephony.setDataEnabledForReason`。
+App 进程是普通 uid，binder 调用会被权限挡掉；root 进程则在
+`ActivityManager.checkComponentPermission` 里被直接放行。所以把调用逻辑单独编译成一个
+几 KB 的 dex（`app/src/systemBridge`，gradle 里 javac + d8 打进 assets），
+运行时释放到私有目录，用 `CLASSPATH=<dex> app_process / …` 以 root 跑起来。
+
+> 别想着拿整包 apk 当 CLASSPATH 省事——试过，app_process 秒退（`Killed`），Compose 那套 dex 太大。
+
+还有一点：这两个 setter 返回之后状态**不是立刻可见**的。telephony 那边还要过一遍
+`MultiSimSettingController` 的联动（给副卡开数据会把默认数据卡也带过去），实测要几秒。
+立刻回读只会读到中间态，把「已经生效」误判成「系统拒绝了」，所以要轮询到落定为止。
+
+### 信号格数别信系统给的 level
+
+系统的 `level` 按 carrier config 里的阈值算，而那些阈值各家各调，
+同一台机器上不同制式甚至不是一把尺子。测试机实测：
+
+```
+LTE  lte_rsrp_thresholds_int_array      = -128 -118 -108 -98
+5G   5g_nr_ssrsrp_thresholds_int_array  = -110  -90  -80 -65
+```
+
+LTE 那套比 AOSP 默认（`-115/-105/-95/-85`）整整放宽了 13 dB，NR 却是标准值。
+于是同一个物理强度，走 4G 显示三格，走 5G 只剩一格——
+「一开数据这张卡信号就变得非常差」就是这么来的，而同位置实测
+5G SA 下行 5 Mbps / 延迟 57 ms 对 4G 的 6.6 Mbps / 58 ms，可用性几乎没差别，差的全在格数上。
+
+所以格数自己按 dBm 算。LTE 的 RSRP 和 NR 的 SS-RSRP 物理含义一致，本来就该同尺同量，
+2G/3G 的 rssi、rscp 量级也接近，一并共用一套分档（`-85 / -95 / -105 / -115`）。
+真实 dBm 照样显示在旁边，谁也不糊弄。
 
 ---
 
@@ -407,7 +464,10 @@ Android 端不存在 shadcn 这个库，所以在 Compose 里**复刻了它的�
   自签证书要每台设备手动装信任链，对一个「连上就能看」的面板来说代价太大，
   所以这里选了不做——**别把这个热点的密码给不信任的人**，那才是真正的边界。
 - **改 SSID / 密码必须重启热点**，hostapd 不支持热更新。两端都会先问你再重启。
-- **双卡切换没有实测**。开发设备只插了一张卡，「设为数据卡」这条路径代码写了但没能真机验证。
+- **制式基准认的是出厂默认**。切 4G/5G 时会按 `ro.telephony.default_network` 重算掩码，
+  所以 ROM 或运营商特意给某张卡裁剪过的制式清单，会在切换时被一并补回出厂状态。
+  绝大多数情况下这正是想要的（缺回落档位只会让信号更差），但如果你确实需要那份裁剪，
+  别用这两个按钮。
 - **固定域名访问（`gate.lan`）还没做**。需要在 app 内跑 DNS 服务并用 iptables 把 53 端口
   REDIRECT 过来，属于会动数据通路的改动，留到最后单独做。
 
@@ -417,7 +477,7 @@ Android 端不存在 shadcn 这个库，所以在 Compose 里**复刻了它的�
 
 ```
 app/src/main/java/com/hotspotgate/app/
-├── core/          RootShell、二维码、格式化
+├── core/          RootShell、telephony 桥、二维码、格式化
 ├── data/          数据模型、DataStore、Room 实体与 DAO
 ├── discovery/     mDNS 报文解析、DHCP 抓包、设备指纹与档案
 ├── hotspot/       热点控制、客户端发现、流量统计与时序库、配额
@@ -430,7 +490,8 @@ app/src/main/java/com/hotspotgate/app/
 │   └── theme/       设计 token
 └── web/           NanoHTTPD 服务、JSON 接口、SSE、登录与会话
 
-web/               Web 后台前端（Vite + React + shadcn/ui）
+app/src/systemBridge/    以 root 跑的 telephony 桥，单独编译成小 dex 打进 assets
+web/                     Web 后台前端（Vite + React + shadcn/ui）
 ```
 
 ---
@@ -472,3 +533,23 @@ adb shell su -c "dumpsys isub | grep -o 'allowedNetworkTypesForReasons=user=[0-9
 ```
 
 第 19 位（`1 shl 19`）是 NR。`578439` 含 NR 就是 5G 优先，去掉那一位就是锁 4G。
+拿它跟出厂默认对一下，就知道这张卡是不是被裁过：
+
+```bash
+adb shell getprop ro.telephony.default_network   # 26,26 → 模式 26 = 578439
+```
+
+**「设为数据卡」点了没反应**：看这两个值是不是打架——前者是系统内存里的真值，
+后者只是落盘镜像，两者不一致就说明有人在写 settings 冒充切换：
+
+```bash
+adb shell su -c "dumpsys isub | grep -m1 defaultDataSubId="
+adb shell su -c "settings get global multi_sim_data_call"
+```
+
+**5G 比 4G 少两格**：多半是两套判格阈值不是一把尺子，对比一下就知道：
+
+```bash
+adb shell su -c "cmd phone cc get-value -s 0 lte_rsrp_thresholds_int_array"
+adb shell su -c "cmd phone cc get-value -s 0 5g_nr_ssrsrp_thresholds_int_array"
+```

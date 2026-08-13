@@ -1,7 +1,9 @@
 package com.hotspotgate.app.sim
 
+import com.hotspotgate.app.core.BridgeResult
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
+import com.hotspotgate.app.core.SystemBridge
 
 /** 一次管控操作的结果。 */
 sealed interface SimActionResult {
@@ -21,29 +23,41 @@ object SimController {
     /**
      * 开关某张卡的移动数据。
      *
-     * 用的是 per-SIM 的 `mobile_data<subId>`，只影响这一张卡，
-     * 比 `svc data disable` 那种一刀切精细得多——双卡时另一张不受牵连。
+     * 走 binder 的 `setDataEnabledForReason(subId, USER, …)`，跟用户自己在系统设置里
+     * 拨那个开关是同一条路径，subId 指哪张就是哪张。
+     *
+     * 以前这里是「写 `mobile_data<subId>` + `svc data enable/disable`」，两条都不对：
+     * 前者只是持久化镜像，写了系统内存态不动；后者压根不看 subId，永远打在**默认数据卡**上。
+     * 合起来的效果是——给副卡点「断开数据」，被断的是正在给热点供网的主卡，
+     * 而界面还会显示成功。流量超限熔断走的也是这个方法，同样会误伤。
      */
     suspend fun setDataEnabled(subId: Int, enabled: Boolean): SimActionResult {
-        val key = "mobile_data$subId"
-        val target = if (enabled) "1" else "0"
-        val original = readGlobal(key)
+        val outcome = SystemBridge.run(
+            "set-data-enabled",
+            subId.toString(),
+            enabled.toString(),
+            SystemBridge.callingPackage,
+        )
+        return when (outcome) {
+            is BridgeResult.Err ->
+                SimActionResult.Failure("切换移动数据失败：${outcome.reason.take(80)}")
 
-        val result = RootShell.exec("settings put global $key $target 2>&1")
-        if (!result.ok) {
-            return SimActionResult.Failure("写入 $key 失败：${result.text.take(80)}")
+            is BridgeResult.Ok -> {
+                val applied = outcome.value.toBooleanStrictOrNull()
+                if (applied != enabled) {
+                    SimActionResult.Failure("系统没有接受这次修改（当前仍是${describe(applied)}）")
+                } else {
+                    Logx.i("SIM $subId 移动数据已${if (enabled) "开启" else "关闭"}")
+                    SimActionResult.Success
+                }
+            }
         }
+    }
 
-        // svc 那条是给系统一个明确的开关信号，settings 只是持久化标记
-        RootShell.exec("svc data ${if (enabled) "enable" else "disable"} 2>/dev/null")
-
-        val applied = readGlobal(key)
-        if (applied != target) {
-            original?.let { RootShell.exec("settings put global $key $it 2>/dev/null") }
-            return SimActionResult.Failure("系统没有接受这次修改（当前仍是 $applied）")
-        }
-        Logx.i("SIM $subId 移动数据已${if (enabled) "开启" else "关闭"}")
-        return SimActionResult.Success
+    private fun describe(enabled: Boolean?): String = when (enabled) {
+        true -> "开启"
+        false -> "关闭"
+        null -> "未知"
     }
 
     /**
@@ -56,6 +70,10 @@ object SimController {
      * 两边各写各的，结果就是状态打架：这台机器上 `preferred_network_mode` 的
      * 卡槽 0 段是 26（含 5G）、系统自己维护的 `preferred_network_mode1` 是 11（仅 4G）、
      * 掩码里 NR 位却是 1，三个值指向三个答案。界面读了其中一个，于是「点了没反应」。
+     *
+     * 基准取的是出厂默认（见 [RadioProfile]），不是当前值。拿当前值当基准的话，
+     * 一张已经被弄脏的卡只会越改越脏——测试机上联通卡的掩码里一位 GSM/WCDMA 都没有，
+     * 在那个基准上锁 4G，这张卡就只剩 LTE 一根独苗了。
      */
     suspend fun setNetworkPreference(
         subId: Int,
@@ -65,9 +83,11 @@ object SimController {
         val current = readAllowedMask(subId)
             ?: return SimActionResult.Failure("读不到当前的网络制式，无法切换")
 
+        // 读不到出厂默认时退回当前值——宁可维持原状，也不要凭空造一份清单
+        val baseline = RadioProfile.factoryMask(slotIndex) ?: current
         val target = when (preference) {
-            NetworkPreference.PREFER_5G -> current or NetworkPreference.NR_BIT
-            NetworkPreference.LTE_ONLY -> current and NetworkPreference.NR_BIT.inv()
+            NetworkPreference.PREFER_5G -> baseline or NetworkPreference.NR_BIT
+            NetworkPreference.LTE_ONLY -> baseline and NetworkPreference.NR_BIT.inv()
         }
         if (target == current) {
             Logx.i("SIM $subId 已经是${preference.label}，无需下发")
@@ -75,6 +95,12 @@ object SimController {
         }
         if (target == 0L) {
             return SimActionResult.Failure("目标制式为空，拒绝下发——那会让这张卡完全没网")
+        }
+        if (RadioProfile.isDegraded(current, baseline)) {
+            Logx.i(
+                "SIM $subId 的制式清单缺东西（当前 ${RadioProfile.describe(current)}，" +
+                    "出厂 ${RadioProfile.describe(baseline)}），这次一并补回来"
+            )
         }
 
         // 参数名写着 BITMASK，收的却既不是十进制也不是 `LTE|NR` 名字列表：
@@ -125,31 +151,31 @@ object SimController {
      *
      * ⚠️ 这个动作会让当前正在用的数据链路断开重连，热点会短暂没有上游。
      * 调用方必须已经跟用户确认过。
+     *
+     * 只能走 binder 的 `ISub.setDefaultDataSubId`——`cmd phone` 里没有对应子命令，
+     * 而 `settings put global multi_sim_data_call` 写的是系统单向落盘的镜像值：
+     * 写进去不触发任何切换，系统内存里的 `defaultDataSubId` 纹丝不动。
+     * 偏偏旧代码回读的就是这同一个 settings 项，写完必然一致，于是**永远返回成功**。
+     * 测试机上因此长期停在 `multi_sim_data_call=1` 而 `defaultDataSubId=2` 的打架状态：
+     * 界面说切好了，实际一直是另一张卡在供网。
      */
     suspend fun setDefaultDataSub(subId: Int): SimActionResult {
-        val original = readGlobal(MULTI_SIM_DATA_KEY)
-        if (original == subId.toString()) return SimActionResult.Success
+        val outcome = SystemBridge.run("set-default-data", subId.toString())
+        return when (outcome) {
+            is BridgeResult.Err ->
+                SimActionResult.Failure("切换数据卡失败：${outcome.reason.take(80)}")
 
-        val write = RootShell.exec("settings put global $MULTI_SIM_DATA_KEY $subId 2>&1")
-        if (!write.ok) {
-            return SimActionResult.Failure("切换数据卡失败：${write.text.take(80)}")
+            is BridgeResult.Ok -> {
+                val applied = outcome.value.toIntOrNull()
+                if (applied != subId) {
+                    SimActionResult.Failure("系统没有接受这次切换（当前仍是 SIM $applied）")
+                } else {
+                    Logx.i("默认数据卡切换为 SIM $subId")
+                    SimActionResult.Success
+                }
+            }
         }
-
-        val applied = readGlobal(MULTI_SIM_DATA_KEY)
-        if (applied != subId.toString()) {
-            original?.let { RootShell.exec("settings put global $MULTI_SIM_DATA_KEY $it 2>/dev/null") }
-            return SimActionResult.Failure("系统没有接受这次切换（当前仍是 $applied）")
-        }
-        Logx.i("默认数据卡切换为 SIM $subId")
-        return SimActionResult.Success
     }
-
-    private suspend fun readGlobal(key: String): String? {
-        val result = RootShell.exec("settings get global $key 2>/dev/null")
-        return result.firstLine()?.trim()?.takeIf { it.isNotEmpty() && it != "null" }
-    }
-
-    private const val MULTI_SIM_DATA_KEY = "multi_sim_data_call"
 
     private val SUB_ID_REGEX = Regex("""SubscriptionInfoInternal: id=(\d+)""")
     private val ALLOWED_TYPES_REGEX = Regex("""allowedNetworkTypesForReasons=user=(\d+)""")

@@ -17,9 +17,13 @@ data class SimSnapshot(
     val preference: NetworkPreference,
     /**
      * 当前允许的网络类型掩码。
-     * 下发时要在它的基础上只改 NR 一位——凭空造一份清单会把设备支持的制式改没。
+     * 下发时以出厂默认为基准只改 NR 一位——见 [RadioProfile]。
      */
     val allowedMask: Long,
+    /** 制式清单比出厂默认少了东西，这张卡的信号会明显吃亏。 */
+    val radioDegraded: Boolean,
+    /** 当前开着哪些制式，例如「2G/3G/4G/5G」。 */
+    val radioSummary: String,
 )
 
 /**
@@ -77,19 +81,24 @@ object SimReader {
         Logx.d("读到 ${subs.size} 张 SIM：${subs.joinToString { "sub${it.subId}@slot${it.slotIndex}" }}")
         return subs.map { sub ->
             val radio = radioBySlot[sub.slotIndex]
+            val factoryMask = RadioProfile.factoryMask(sub.slotIndex)
             SimSnapshot(
                 subId = sub.subId,
                 slotIndex = sub.slotIndex,
                 carrierName = sub.carrierName.ifBlank { "未知运营商" },
                 displayName = sub.displayName.ifBlank { "SIM ${sub.slotIndex + 1}" },
                 generation = radio?.generation ?: NetworkGeneration.UNKNOWN,
-                signalLevel = radio?.level ?: 0,
+                // 自己按 dBm 分档，别照抄系统那套各制式不统一的阈值（见 SignalScale）；
+                // 只有 dBm 读不到时才退回系统给的 level
+                signalLevel = radio?.let { SignalScale.levelOf(it.dbm) ?: it.level } ?: 0,
                 signalDbm = radio?.dbm,
                 isDefaultData = sub.subId == defaultDataSubId,
                 // 没有 mobile_data<subId> 这一项时按开启算：系统默认就是开的
                 dataEnabled = settings.mobileData[sub.subId] ?: true,
                 preference = NetworkPreference.fromAllowedMask(sub.allowedMask),
                 allowedMask = sub.allowedMask,
+                radioDegraded = RadioProfile.isDegraded(sub.allowedMask, factoryMask),
+                radioSummary = RadioProfile.describe(sub.allowedMask),
             )
         }
     }

@@ -121,6 +121,9 @@ fun HgAlert(
     title: String? = null,
     actionText: String? = null,
     onAction: (() -> Unit)? = null,
+    /** 动作正在执行——转圈并锁住，免得连点。 */
+    actionLoading: Boolean = false,
+    actionEnabled: Boolean = true,
 ) {
     val colors = HgTheme.colors
     val accent = toneColor(tone)
@@ -159,6 +162,8 @@ fun HgAlert(
                 onClick = onAction,
                 variant = HgButtonVariant.Outline,
                 size = HgButtonSize.Small,
+                enabled = actionEnabled,
+                loading = actionLoading,
             )
         }
     }

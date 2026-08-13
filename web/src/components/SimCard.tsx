@@ -101,6 +101,48 @@ export function SimCard({ sim, soleCard, onChanged, onEditQuota, onEditUsage }: 
           </Alert>
         )}
 
+        {/* 信号明显不对劲的两种情形，各配一个能直接点的解法。
+            制式缺失比 5G 弱信号更要紧——那是配置坏了，先说那个。 */}
+        {sim.radioDegraded ? (
+          <Alert variant="warning">
+            <AlertTitle>可用制式不全，信号会吃亏</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <p>
+                这张卡现在只开着 {sim.radioSummary}，比出厂配置少。少了回落档位，
+                主用制式一弱就没得退，信号和稳定性都会明显变差。
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => run('repair', () => setSimPreference(sim.subId, sim.preference))}
+              >
+                {busy === 'repair' && <Loader2 className="size-4 animate-spin" />}
+                补回制式
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : sim.weakOn5g ? (
+          <Alert variant="warning">
+            <AlertTitle>5G 覆盖到这里已经很勉强</AlertTitle>
+            <AlertDescription className="space-y-2">
+              <p>
+                格数是按 dBm 统一算的，跟 4G 一把尺子，所以这一格是真弱——
+                5G 基站密度本来就不如 4G。挪个位置通常比换制式管用；要是挪不了，锁 4G 会更稳一些。
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => run('pref', () => setSimPreference(sim.subId, 'LTE_ONLY'))}
+              >
+                {busy === 'pref' && <Loader2 className="size-4 animate-spin" />}
+                锁定 4G
+              </Button>
+            </AlertDescription>
+          </Alert>
+        ) : null}
+
         {/* 用量 */}
         <div className="space-y-2 border-t pt-4">
           <div className="flex items-baseline justify-between gap-3">

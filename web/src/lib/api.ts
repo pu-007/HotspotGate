@@ -81,6 +81,12 @@ export interface SimInfo {
   dataEnabled: boolean
   preference: 'PREFER_5G' | 'LTE_ONLY'
   preferenceLabel: string
+  /** 制式清单比出厂默认少了东西，这张卡少了几档回落 */
+  radioDegraded: boolean
+  /** 当前开着哪些制式，例如「2G/3G/4G/5G」 */
+  radioSummary: string
+  /** 驻在 5G 上但信号弱到该考虑退回 4G */
+  weakOn5g: boolean
   consumedBytes: number
   limitBytes: number
   remainingBytes: number

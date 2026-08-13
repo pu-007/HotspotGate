@@ -219,6 +219,8 @@ class SimManager(context: Context) {
             isDefaultData = snapshot.isDefaultData,
             dataEnabled = snapshot.dataEnabled,
             preference = snapshot.preference,
+            radioDegraded = snapshot.radioDegraded,
+            radioSummary = snapshot.radioSummary,
             consumedBytes = consumedBytes,
             limitBytes = limitBytes,
             quotaEnabled = quotaEnabled,

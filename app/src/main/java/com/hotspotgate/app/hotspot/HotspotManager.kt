@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.SystemClock
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
+import com.hotspotgate.app.core.SystemBridge
 import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.GateState
 import com.hotspotgate.app.data.HotspotConfig
@@ -113,6 +114,8 @@ object HotspotManager {
     fun initialize(context: Context, serviceScope: CoroutineScope? = null) {
         appContext = context.applicationContext
         if (!initialized) {
+            // 桥接 dex 要从 assets 里取，得先把 Context 交给它
+            SystemBridge.attach(appContext)
             settings = SettingsRepository(appContext)
             history = TrafficHistory(appContext)
             quota = QuotaManager(appContext)
