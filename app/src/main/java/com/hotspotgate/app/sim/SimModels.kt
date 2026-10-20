@@ -116,6 +116,8 @@ data class SimCard(
     val isDefaultData: Boolean = false,
     /** 这张卡的移动数据开关是否打开。 */
     val dataEnabled: Boolean = true,
+    /** 卡注册上网络了没有。 */
+    val inService: Boolean = true,
     /** 用户为这张卡选的优先网络。 */
     val preference: NetworkPreference = NetworkPreference.PREFER_5G,
     /** 制式清单比出厂默认少了东西——这张卡少了几档回落，信号会明显吃亏。 */
@@ -132,6 +134,9 @@ data class SimCard(
     val breached: Boolean = false,
     val periodStartAt: Long = 0L,
     val periodEndAt: Long = 0L,
+    /** 计费周期怎么算，以及按月时的账单日。设置上限的时候要回显。 */
+    val period: com.hotspotgate.app.data.QuotaPeriod = com.hotspotgate.app.data.QuotaPeriod.MONTHLY,
+    val resetDay: Int = 1,
 ) {
     val remainingBytes: Long get() = (limitBytes - consumedBytes).coerceAtLeast(0)
 

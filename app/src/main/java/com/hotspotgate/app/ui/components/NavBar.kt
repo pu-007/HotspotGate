@@ -1,16 +1,26 @@
 package com.hotspotgate.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,94 +30,111 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.hotspotgate.app.ui.theme.HgRadius
+import com.hotspotgate.app.ui.theme.HgMotion
+import com.hotspotgate.app.ui.theme.HgShapes
 import com.hotspotgate.app.ui.theme.HgTheme
 
-/** 底部导航的一项。 */
-data class HgNavItem(
-    val label: String,
-    val icon: ImageVector,
-)
+data class NavItem(val label: String, val icon: ImageVector, val badge: String? = null)
 
 /**
- * 底部导航。
- *
- * 走的是 shadcn 那种克制路线：没有选中态色块和涟漪，仅靠图标/文字的深浅区分，
- * 顶部一条 1px 分割线跟内容区分层。
+ * 底部导航。选中项的图标后面垫一块浅色胶囊，切换时胶囊滑过去。
  */
 @Composable
 fun HgNavBar(
-    items: List<HgNavItem>,
-    selectedIndex: Int,
+    items: List<NavItem>,
+    selected: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = HgTheme.colors
+    val c = HgTheme.colors
+    val haptics = LocalHapticFeedback.current
+    val activeColor = c.navActive
 
-    Column(modifier = modifier.fillMaxWidth().background(colors.background)) {
-        HgSeparator()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            items.forEachIndexed { index, item ->
-                NavBarItem(
-                    item = item,
-                    selected = index == selectedIndex,
-                    onClick = { onSelect(index) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavBarItem(
-    item: HgNavItem,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = HgTheme.colors
-    val interactionSource = remember { MutableInteractionSource() }
-
-    val tint by animateColorAsState(
-        targetValue = if (selected) colors.foreground else colors.mutedForeground,
-        label = "navTint",
-    )
-
-    Box(
-        modifier = modifier
-            .clip(HgRadius.lg)
-            .hgClickable(interactionSource = interactionSource, onClick = onClick)
-            .height(52.dp),
-        contentAlignment = Alignment.Center,
+    Column(
+        modifier
+            .fillMaxWidth()
+            .background(c.surface)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+        HgDivider()
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .height(64.dp)
         ) {
-            Icon(
-                imageVector = item.icon,
-                contentDescription = item.label,
-                tint = tint,
-                modifier = Modifier.size(20.dp),
+            val itemWidth = maxWidth / items.size
+            val pillWidth = 56.dp
+            val pillOffset by animateDpAsState(
+                itemWidth * selected + (itemWidth - pillWidth) / 2,
+                spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMediumLow),
+                label = "nav-pill",
             )
-            Text(
-                text = item.label,
-                style = if (selected) {
-                    HgTheme.typography.caption.copy(
-                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
+            Box(
+                Modifier
+                    .offset(x = pillOffset, y = 9.dp)
+                    .size(pillWidth, 30.dp)
+                    .clip(HgShapes.pill)
+                    .background(c.accentSoft)
+            )
+            Row(Modifier.fillMaxWidth().fillMaxHeight()) {
+                items.forEachIndexed { index, item ->
+                    val isSelected = index == selected
+                    val tint by animateColorAsState(
+                        if (isSelected) activeColor else c.text3,
+                        tween(HgMotion.BASE),
+                        label = "nav-tint",
                     )
-                } else {
-                    HgTheme.typography.caption
-                },
-                color = tint,
-            )
+                    Column(
+                        modifier = Modifier
+                            .width(itemWidth)
+                            .fillMaxHeight()
+                            .semantics {
+                                role = Role.Tab
+                                this.selected = isSelected
+                            }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                if (!isSelected) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                                onSelect(index)
+                            }
+                            .padding(top = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box {
+                            Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+                            if (item.badge != null) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 10.dp, y = (-5).dp)
+                                        .height(16.dp)
+                                        .clip(HgShapes.pill)
+                                        .background(c.brand)
+                                        .padding(horizontal = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(item.badge, style = HgTheme.type.micro.copy(fontSize = HgTheme.type.micro.fontSize * 0.9f), color = c.onBrand)
+                                }
+                            }
+                        }
+                        Text(
+                            item.label,
+                            style = if (isSelected) HgTheme.type.micro else HgTheme.type.micro.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
+                            color = tint,
+                        )
+                    }
+                }
+            }
         }
     }
 }

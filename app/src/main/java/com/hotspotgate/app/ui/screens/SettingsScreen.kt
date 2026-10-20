@@ -1,15 +1,24 @@
 package com.hotspotgate.app.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,488 +26,471 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.hotspotgate.app.core.formatBytes
-import com.hotspotgate.app.data.Band
 import com.hotspotgate.app.data.GateState
 import com.hotspotgate.app.data.HotspotConfig
-import com.hotspotgate.app.data.QuotaPeriod
-import com.hotspotgate.app.data.SecurityType
-import com.hotspotgate.app.ui.components.HgAlert
-import com.hotspotgate.app.ui.components.HgAlertDialog
+import com.hotspotgate.app.data.LanDomainRules
+import com.hotspotgate.app.data.ThemeMode
+import com.hotspotgate.app.ui.components.CenterNote
+import com.hotspotgate.app.ui.components.ChoiceRow
 import com.hotspotgate.app.ui.components.HgButton
-import com.hotspotgate.app.ui.components.HgButtonVariant
-import com.hotspotgate.app.ui.components.HgCard
-import com.hotspotgate.app.ui.components.HgCardHeader
-import com.hotspotgate.app.ui.components.HgInfoRow
-import com.hotspotgate.app.ui.components.HgInput
-import com.hotspotgate.app.ui.components.HgPasswordInput
-import com.hotspotgate.app.ui.components.HgSelect
-import com.hotspotgate.app.ui.components.HgSeparator
-import com.hotspotgate.app.ui.components.HgTone
+import com.hotspotgate.app.ui.components.HgButtonSize
+import com.hotspotgate.app.ui.components.HgButtonStyle
+import com.hotspotgate.app.ui.components.HgIconButton
+import com.hotspotgate.app.ui.components.HgIconButtonStyle
+import com.hotspotgate.app.ui.components.HgSegmented
+import com.hotspotgate.app.ui.components.HgSheet
+import com.hotspotgate.app.ui.components.HgSwitch
+import com.hotspotgate.app.ui.components.HgTextField
+import com.hotspotgate.app.ui.components.ListGroup
+import com.hotspotgate.app.ui.components.ListRow
+import com.hotspotgate.app.ui.components.SheetActions
+import com.hotspotgate.app.ui.components.SheetHeader
+import com.hotspotgate.app.ui.components.TileColors
+import com.hotspotgate.app.ui.components.entrance
+import com.hotspotgate.app.ui.components.pressable
+import com.hotspotgate.app.ui.components.rememberEntranceClock
+import com.hotspotgate.app.ui.icons.LucideIcons
+import com.hotspotgate.app.ui.theme.HgShapes
 import com.hotspotgate.app.ui.theme.HgTheme
-import com.hotspotgate.app.ui.components.HgSwitchRow
 
-/** 配额输入框以 GB 为单位，内部一律按字节存。 */
-private const val BYTES_PER_GB = 1024L * 1024 * 1024
+enum class SettingsPage { Main, Hotspot, WebAuth }
 
-/** 刷新间隔的可选档位。 */
-private val REFRESH_OPTIONS = listOf(2_000L, 3_000L, 5_000L, 10_000L)
+class SettingsActions(
+    val onSaveHotspot: (HotspotConfig, restart: Boolean, onDone: () -> Unit) -> Unit,
+    val onUpdate: (success: String?, transform: (HotspotConfig) -> HotspotConfig) -> Unit,
+    val onSetDomain: (enabled: Boolean?, domain: String?, onDone: () -> Unit) -> Unit,
+    val onSaveWebAuth: (enabled: Boolean, username: String, password: String?, onDone: () -> Unit) -> Unit,
+    val onCopy: (label: String, value: String) -> Unit,
+    val onRetryRoot: () -> Unit,
+)
+
+private enum class SettingsSheet { Domain, Port, Interval }
 
 @Composable
 fun SettingsScreen(
     state: GateState,
-    draft: HotspotConfig,
+    page: SettingsPage,
+    onNavigate: (SettingsPage) -> Unit,
     versionName: String,
-    onDraftChange: ((HotspotConfig) -> HotspotConfig) -> Unit,
-    onSave: (restartHotspot: Boolean) -> Unit,
-    onResetDraft: () -> Unit,
-    onResetQuota: () -> Unit,
-    onRestoreMobileData: () -> Unit,
-    onSaveWebAuth: (enabled: Boolean, username: String, password: String?) -> Unit,
-    modifier: Modifier = Modifier,
+    saving: Set<String>,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    actions: SettingsActions,
 ) {
-    val saved = state.config
-    var passwordRevealed by remember { mutableStateOf(false) }
-    var restartPrompt by remember { mutableStateOf(false) }
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            val forward = targetState.ordinal > initialState.ordinal
+            (slideInHorizontally(tween(320)) { if (forward) it / 3 else -it / 3 } + fadeIn(tween(240))) togetherWith
+                (slideOutHorizontally(tween(260)) { if (forward) -it / 4 else it / 4 } + fadeOut(tween(160)))
+        },
+        label = "settings-page",
+        modifier = Modifier.fillMaxSize(),
+    ) { target ->
+        when (target) {
+            SettingsPage.Main -> SettingsMain(state, onNavigate, versionName, listState, contentPadding, actions)
+            SettingsPage.Hotspot -> HotspotSettingsPage(
+                config = state.config,
+                hotspotRunning = state.status.enabled,
+                saving = "hotspot-config" in saving,
+                contentPadding = contentPadding,
+                onBack = { onNavigate(SettingsPage.Main) },
+                onSave = actions.onSaveHotspot,
+            )
+            SettingsPage.WebAuth -> WebAuthPage(
+                config = state.config,
+                saving = "web-auth" in saving,
+                contentPadding = contentPadding,
+                onBack = { onNavigate(SettingsPage.Main) },
+                onSave = actions.onSaveWebAuth,
+            )
+        }
+    }
+}
 
-    // 只有这几项变化才需要重启热点；开机自启之类的改完立即生效。
-    val hotspotFieldsChanged = draft.ssid != saved.ssid ||
-        draft.password != saved.password ||
-        draft.security != saved.security ||
-        draft.band != saved.band
-    val anythingChanged = draft != saved
-    val validationError = draft.validate()
+@Composable
+private fun SettingsMain(
+    state: GateState,
+    onNavigate: (SettingsPage) -> Unit,
+    versionName: String,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    actions: SettingsActions,
+) {
+    val config = state.config
+    val status = state.status
+    val access = state.access
+    val clock = rememberEntranceClock()
+    var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        item {
-            HgCard {
-                HgCardHeader(title = "热点", description = "修改后需要重启热点才会生效")
+        item(key = "header") {
+            PageHeader(title = "设置", modifier = Modifier.entrance(clock, 0).padding(bottom = 0.dp))
+        }
 
-                Column(
-                    modifier = Modifier.padding(top = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    HgInput(
-                        value = draft.ssid,
-                        onValueChange = { value -> onDraftChange { it.copy(ssid = value) } },
-                        label = "网络名称（SSID）",
-                        placeholder = "HotspotGate",
-                        errorText = "SSID 不能为空".takeIf { draft.ssid.isBlank() },
-                    )
+        item(key = "hotspot") {
+            ListGroup(title = "热点", modifier = Modifier.entrance(clock, 1)) {
+                val open = { onNavigate(SettingsPage.Hotspot) }
+                ListRow("网络名称", value = config.ssid, icon = LucideIcons.Wifi, iconColor = TileColors.Teal, divider = false, onClick = open)
+                ListRow(
+                    "密码",
+                    value = if (config.security.needsPassword) "•".repeat(10) else "不需要",
+                    icon = LucideIcons.KeyRound,
+                    iconColor = TileColors.Indigo,
+                    onClick = open,
+                )
+                ListRow("加密方式", value = config.security.label, icon = LucideIcons.ShieldCheck, iconColor = TileColors.Violet, onClick = open)
+                ListRow("频段", value = config.band.label, icon = LucideIcons.Radio, iconColor = TileColors.Sky, onClick = open)
+            }
+        }
 
-                    HgSelect(
-                        value = draft.security,
-                        options = SecurityType.entries,
-                        onValueChange = { value -> onDraftChange { it.copy(security = value) } },
-                        labelOf = { it.label },
-                        label = "加密方式",
-                        helperText = "本机支持 WPA3（SAE）。老设备连不上时改用 WPA2。",
-                    )
-
-                    if (draft.security.needsPassword) {
-                        HgPasswordInput(
-                            value = draft.password,
-                            onValueChange = { value -> onDraftChange { it.copy(password = value) } },
-                            revealed = passwordRevealed,
-                            onRevealChange = { passwordRevealed = it },
-                            label = "密码",
-                            helperText = "8–63 位",
-                            errorText = "密码至少 8 位".takeIf {
-                                draft.password.isNotEmpty() && draft.password.length < 8
-                            },
+        item(key = "access") {
+            val primary = state.preferredWebUrl?.removePrefix("http://")
+            val ipUrl = status.webUrl(config.webPort)?.removePrefix("http://")
+            ListGroup(
+                title = "后台访问",
+                footer = "连上热点的设备，在浏览器里打开上面的地址就能管理热点。",
+                modifier = Modifier.entrance(clock, 2),
+            ) {
+                ListRow(
+                    title = "后台地址",
+                    subtitle = when {
+                        primary == null -> "热点开着时才有"
+                        primary != ipUrl && ipUrl != null -> "$primary\n也可以用 $ipUrl"
+                        else -> primary
+                    },
+                    icon = LucideIcons.Globe,
+                    iconColor = TileColors.Cyan,
+                    divider = false,
+                    trailing = if (primary != null) {
+                        {
+                            HgIconButton(
+                                LucideIcons.Copy,
+                                "复制后台地址",
+                                onClick = { actions.onCopy("后台地址", "http://$primary") },
+                                style = HgIconButtonStyle.Sunken,
+                                size = 36.dp,
+                                iconSize = 16.dp,
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+                ListRow(
+                    title = "固定域名",
+                    subtitle = when {
+                        !access.enabled -> "关着，只能用 IP 打开"
+                        !status.enabled -> "${access.domain} · 热点开了才生效"
+                        access.active -> "${access.domain} · 已生效"
+                        access.error != null -> "${access.domain} · ${access.error}"
+                        else -> "${access.domain} · 正在生效"
+                    },
+                    icon = LucideIcons.Link,
+                    iconColor = TileColors.Teal,
+                    onClick = { sheet = SettingsSheet.Domain },
+                    trailing = {
+                        HgSwitch(
+                            checked = access.enabled,
+                            onCheckedChange = { actions.onSetDomain(it, null) {} },
                         )
-                    }
-
-                    HgSelect(
-                        value = draft.band,
-                        options = Band.entries,
-                        onValueChange = { value -> onDraftChange { it.copy(band = value) } },
-                        labelOf = { it.label },
-                        label = "频段",
-                    )
-                }
-            }
-        }
-
-        item {
-            HgCard {
-                HgCardHeader(title = "启动与保活")
-
-                Column(modifier = Modifier.padding(top = 6.dp)) {
-                    HgSwitchRow(
-                        title = "开机自启",
-                        description = "手机启动后自动拉起 HotspotGate 服务",
-                        checked = draft.autoStartOnBoot,
-                        onCheckedChange = { value ->
-                            onDraftChange { it.copy(autoStartOnBoot = value) }
-                        },
-                    )
-                    HgSeparator()
-                    HgSwitchRow(
-                        title = "自动开启热点",
-                        description = "服务启动后立即打开热点",
-                        checked = draft.autoEnableHotspot,
-                        onCheckedChange = { value ->
-                            onDraftChange { it.copy(autoEnableHotspot = value) }
-                        },
-                    )
-                    HgSeparator()
-                    HgSwitchRow(
-                        title = "掉线自动恢复",
-                        description = "热点被系统关掉时自动重开。你自己关闭的热点不会被拉起。",
-                        checked = draft.keepHotspotAlive,
-                        onCheckedChange = { value ->
-                            onDraftChange { it.copy(keepHotspotAlive = value) }
-                        },
-                    )
-                }
-            }
-        }
-
-        item {
-            HgCard {
-                HgCardHeader(title = "Web 后台与统计")
-
-                Column(
-                    modifier = Modifier.padding(top = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    HgInput(
-                        value = draft.webPort.toString(),
-                        onValueChange = { value ->
-                            val port = value.filter { it.isDigit() }.take(5).toIntOrNull() ?: 0
-                            onDraftChange { it.copy(webPort = port) }
-                        },
-                        label = "Web 端口",
-                        placeholder = "8080",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        helperText = "1024–65535。端口被占用时这里换一个即可。",
-                        errorText = "端口需在 1024–65535 之间".takeIf { draft.webPort !in 1024..65535 },
-                    )
-
-                    HgSelect(
-                        value = draft.refreshIntervalMs,
-                        options = REFRESH_OPTIONS,
-                        onValueChange = { value ->
-                            onDraftChange { it.copy(refreshIntervalMs = value) }
-                        },
-                        labelOf = { "${it / 1000} 秒" },
-                        label = "刷新间隔",
-                        helperText = "设备列表与流量的采样频率",
-                    )
-
-                    HgSwitchRow(
-                        title = "精确分设备流量",
-                        description = "关闭系统转发加速换取逐台统计。会略微降低转发性能与续航。",
-                        checked = draft.preciseClientTraffic,
-                        onCheckedChange = { value ->
-                            onDraftChange { it.copy(preciseClientTraffic = value) }
-                        },
-                    )
-                }
-            }
-        }
-
-        item {
-            WebAuthCard(
-                enabled = state.config.webAuthEnabled,
-                username = state.config.webAuthUsername,
-                hasPassword = state.config.webAuthHash.isNotEmpty(),
-                onSave = onSaveWebAuth,
-            )
-        }
-
-        item {
-            HgCard {
-                HgCardHeader(
-                    title = "流量上限",
-                    description = "统计经热点转发的总量。达到上限后自动关闭移动数据，热点不断。",
-                )
-
-                Column(modifier = Modifier.padding(top = 6.dp)) {
-                    HgSwitchRow(
-                        title = "启用流量上限",
-                        description = "超出后自动断开移动数据，避免话费超支",
-                        checked = draft.quotaEnabled,
-                        onCheckedChange = { value ->
-                            onDraftChange { it.copy(quotaEnabled = value) }
-                        },
-                    )
-
-                    if (draft.quotaEnabled) {
-                        HgSeparator()
-                        Column(
-                            modifier = Modifier.padding(top = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            HgInput(
-                                value = (draft.quotaLimitBytes / BYTES_PER_GB).toString(),
-                                onValueChange = { value ->
-                                    val gb = value.filter { it.isDigit() }.take(5).toLongOrNull() ?: 0L
-                                    onDraftChange { it.copy(quotaLimitBytes = gb * BYTES_PER_GB) }
-                                },
-                                label = "上限（GB）",
-                                placeholder = "80",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                errorText = "请填写大于 0 的数字".takeIf { draft.quotaLimitBytes <= 0 },
-                            )
-
-                            HgSelect(
-                                value = draft.quotaPeriod,
-                                options = QuotaPeriod.entries,
-                                onValueChange = { value ->
-                                    onDraftChange { it.copy(quotaPeriod = value) }
-                                },
-                                labelOf = { it.label },
-                                label = "统计周期",
-                            )
-
-                            if (draft.quotaPeriod == QuotaPeriod.MONTHLY) {
-                                HgSelect(
-                                    value = draft.quotaResetDay,
-                                    options = (1..28).toList(),
-                                    onValueChange = { value ->
-                                        onDraftChange { it.copy(quotaResetDay = value) }
-                                    },
-                                    labelOf = { "每月 $it 号" },
-                                    label = "重置日",
-                                    helperText = "设成运营商的账单日，用量口径才对得上",
-                                )
-                            }
-                        }
-
-                        state.quota?.let { quota ->
-                            Column(modifier = Modifier.padding(top = 14.dp)) {
-                                HgSeparator()
-                                HgInfoRow(
-                                    label = "本周期已用",
-                                    value = "${formatBytes(quota.consumedBytes)} / ${formatBytes(quota.limitBytes)}",
-                                )
-                                HgInfoRow(label = "剩余", value = formatBytes(quota.remainingBytes))
-                                if (quota.breached) {
-                                    HgAlert(
-                                        title = "已达上限，移动数据已关闭",
-                                        message = "热点还开着，设备仍在局域网内，只是没有外网。",
-                                        tone = HgTone.Danger,
-                                        actionText = "恢复上网",
-                                        onAction = onRestoreMobileData,
-                                        modifier = Modifier.padding(top = 10.dp),
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    HgButton(
-                                        text = "重置本周期用量",
-                                        onClick = onResetQuota,
-                                        variant = HgButtonVariant.Outline,
-                                        size = com.hotspotgate.app.ui.components.HgButtonSize.Small,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            HgCard {
-                HgCardHeader(title = "关于")
-                Column(modifier = Modifier.padding(top = 10.dp)) {
-                    HgInfoRow(label = "版本", value = versionName)
-                    HgSeparator()
-                    HgInfoRow(
-                        label = "Root 状态",
-                        value = if (state.status.rootAvailable) "已授权" else "未获得",
-                    )
-                    HgSeparator()
-                    HgInfoRow(
-                        label = "AP 网卡",
-                        value = state.status.interfaceName ?: "—",
-                        mono = true,
-                    )
-                }
-            }
-        }
-
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                HgButton(
-                    text = "放弃修改",
-                    onClick = onResetDraft,
-                    variant = HgButtonVariant.Outline,
-                    enabled = anythingChanged,
-                    modifier = Modifier.weight(1f),
-                    fillMaxWidth = true,
-                )
-                HgButton(
-                    text = "保存",
-                    onClick = {
-                        // 热点开着且改了热点参数时，问一句要不要立刻重启（需求 4.4）
-                        if (hotspotFieldsChanged && state.status.enabled) {
-                            restartPrompt = true
-                        } else {
-                            onSave(false)
-                        }
                     },
-                    enabled = anythingChanged && validationError == null,
-                    modifier = Modifier.weight(1f),
-                    fillMaxWidth = true,
+                )
+                ListRow(
+                    title = "登录保护",
+                    value = if (config.webAuthEnabled) "开着" else "关着",
+                    subtitle = if (config.webAuthEnabled) null else "谁连上热点都能打开后台",
+                    icon = LucideIcons.Lock,
+                    iconColor = TileColors.Violet,
+                    onClick = { onNavigate(SettingsPage.WebAuth) },
+                )
+                ListRow(
+                    title = "端口",
+                    value = config.webPort.toString(),
+                    icon = LucideIcons.Hash,
+                    iconColor = TileColors.Slate,
+                    onClick = { sheet = SettingsSheet.Port },
                 )
             }
         }
 
-        validationError?.let { error ->
-            item {
-                Text(
-                    text = error,
-                    style = com.hotspotgate.app.ui.theme.HgTheme.typography.caption,
-                    color = com.hotspotgate.app.ui.theme.HgTheme.colors.destructive,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        item(key = "run") {
+            ListGroup(title = "运行", modifier = Modifier.entrance(clock, 3)) {
+                ToggleRow(
+                    title = "开机自启",
+                    subtitle = "手机重启后自动拉起服务",
+                    checked = config.autoStartOnBoot,
+                    icon = LucideIcons.Power,
+                    color = TileColors.Green,
+                    divider = false,
+                ) { value -> actions.onUpdate(null) { it.copy(autoStartOnBoot = value) } }
+                ToggleRow(
+                    title = "自动开启热点",
+                    subtitle = "服务起来后立刻开热点",
+                    checked = config.autoEnableHotspot,
+                    icon = LucideIcons.Zap,
+                    color = TileColors.Amber,
+                ) { value -> actions.onUpdate(null) { it.copy(autoEnableHotspot = value) } }
+                ToggleRow(
+                    title = "掉线自动恢复",
+                    subtitle = "被系统关掉时自动重开；你自己关的不会",
+                    checked = config.keepHotspotAlive,
+                    icon = LucideIcons.HeartPulse,
+                    color = TileColors.Rose,
+                ) { value -> actions.onUpdate(null) { it.copy(keepHotspotAlive = value) } }
+            }
+        }
+
+        item(key = "stats") {
+            ListGroup(title = "统计", modifier = Modifier.entrance(clock, 4)) {
+                ListRow(
+                    title = "刷新间隔",
+                    value = "${config.refreshIntervalMs / 1000} 秒",
+                    icon = LucideIcons.Timer,
+                    iconColor = TileColors.Slate,
+                    divider = false,
+                    onClick = { sheet = SettingsSheet.Interval },
+                )
+                ToggleRow(
+                    title = "精确分设备流量",
+                    subtitle = "关掉系统转发加速，换来每台设备的网速；略费电",
+                    checked = config.preciseClientTraffic,
+                    icon = LucideIcons.ChartColumn,
+                    color = TileColors.Teal,
+                ) { value ->
+                    actions.onUpdate(if (value) "已打开，下次开热点时完全生效" else null) {
+                        it.copy(preciseClientTraffic = value)
+                    }
+                }
+            }
+        }
+
+        item(key = "appearance") {
+            ListGroup(title = "外观", modifier = Modifier.entrance(clock, 5)) {
+                Box(Modifier.padding(14.dp)) {
+                    HgSegmented(
+                        options = ThemeMode.entries,
+                        selected = config.themeMode,
+                        onSelect = { mode -> actions.onUpdate(null) { it.copy(themeMode = mode) } },
+                        label = { it.label },
+                    )
+                }
+            }
+        }
+
+        item(key = "about") {
+            ListGroup(title = "关于") {
+                ListRow("版本", value = versionName, icon = LucideIcons.Info, iconColor = TileColors.Gray, divider = false)
+                ListRow(
+                    title = "Root 权限",
+                    value = if (status.rootAvailable) "已授权" else "没拿到",
+                    icon = LucideIcons.Fingerprint,
+                    iconColor = if (status.rootAvailable) TileColors.Green else TileColors.Amber,
+                    onClick = if (status.rootAvailable) null else actions.onRetryRoot,
+                )
+                ListRow("热点网卡", value = status.interfaceName ?: "—", icon = LucideIcons.Network, iconColor = TileColors.Slate)
+                ListRow(
+                    title = "网关 IP",
+                    value = status.gatewayIpv4 ?: "—",
+                    icon = LucideIcons.Monitor,
+                    iconColor = TileColors.Slate,
+                    onClick = status.gatewayIpv4?.let { ip -> { actions.onCopy("网关 IP", ip) } },
+                    trailing = if (status.gatewayIpv4 != null) {
+                        { androidx.compose.material3.Icon(LucideIcons.Copy, contentDescription = null, tint = HgTheme.colors.text4, modifier = Modifier.padding(start = 2.dp).height(15.dp)) }
+                    } else {
+                        null
+                    },
                 )
             }
         }
 
-        item { Box(Modifier.size(4.dp)) }
+        item(key = "footer") {
+            CenterNote("HotspotGate · 热点门", Modifier.padding(top = 4.dp))
+        }
     }
 
-    if (restartPrompt) {
-        HgAlertDialog(
-            title = "立即重启热点？",
-            message = "新的 SSID 或密码需要重启热点才会生效。重启期间已连接的设备会短暂断开。",
-            confirmText = "保存并重启",
-            dismissText = "只保存",
-            onConfirm = {
-                restartPrompt = false
-                onSave(true)
-            },
-            onDismiss = {
-                restartPrompt = false
-                onSave(false)
-            },
+    when (sheet) {
+        SettingsSheet.Domain -> DomainSheet(
+            current = access.domain,
+            enabled = access.enabled,
+            saving = false,
+            onSave = { domain -> actions.onSetDomain(true, domain) { sheet = null } },
+            onDismiss = { sheet = null },
         )
+        SettingsSheet.Port -> PortSheet(
+            current = config.webPort,
+            onSave = { port -> actions.onUpdate("后台改到端口 $port 了") { it.copy(webPort = port) } },
+            onDismiss = { sheet = null },
+        )
+        SettingsSheet.Interval -> IntervalSheet(
+            current = config.refreshIntervalMs,
+            onSelect = { ms -> actions.onUpdate(null) { it.copy(refreshIntervalMs = ms) } },
+            onDismiss = { sheet = null },
+        )
+        null -> Unit
     }
 }
 
-/**
- * Web 后台的访问控制。
- *
- * 独立于页面顶部那份「草稿 + 保存」：密码是**只写**的，回显不了，
- * 混进草稿里会让「保存设置」这个动作偷偷带上改密码的副作用。
- * 这张卡自己管自己的输入和保存。
- */
+/** 开关行：整行可点，点哪儿都是切换。 */
 @Composable
-private fun WebAuthCard(
-    enabled: Boolean,
-    username: String,
-    hasPassword: Boolean,
-    onSave: (enabled: Boolean, username: String, password: String?) -> Unit,
+private fun ToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: androidx.compose.ui.graphics.Color,
+    divider: Boolean = true,
+    onChange: (Boolean) -> Unit,
 ) {
-    val colors = HgTheme.colors
+    ListRow(
+        title = title,
+        subtitle = subtitle,
+        icon = icon,
+        iconColor = color,
+        divider = divider,
+        onClick = { onChange(!checked) },
+        trailing = { HgSwitch(checked = checked, onCheckedChange = onChange) },
+    )
+}
 
-    var wantEnabled by remember(enabled) { mutableStateOf(enabled) }
-    var name by remember(username) { mutableStateOf(username) }
-    var password by remember(enabled, username) { mutableStateOf("") }
-    var showPassword by remember { mutableStateOf(false) }
+// —— 弹窗 ——
 
-    val needsFirstPassword = wantEnabled && !hasPassword && password.isEmpty()
-    val passwordTooShort = password.isNotEmpty() && password.length < MIN_WEB_PASSWORD
-    val nameEmpty = wantEnabled && name.isBlank()
-    val changed = wantEnabled != enabled || name.trim() != username || password.isNotEmpty()
-    val canSave = changed && !needsFirstPassword && !passwordTooShort && !nameEmpty
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DomainSheet(
+    current: String,
+    enabled: Boolean,
+    saving: Boolean,
+    onSave: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by remember { mutableStateOf(current) }
+    val normalized = LanDomainRules.normalize(value)
+    val error = if (value.isBlank()) null else LanDomainRules.validate(normalized)
 
-    HgCard {
-        HgCardHeader(
-            title = "Web 后台访问控制",
-            description = "开启后，打开后台要先登录。改动会让所有已登录的浏览器重新登录。",
-        )
-
-        Column(modifier = Modifier.padding(top = 6.dp)) {
-            HgSwitchRow(
-                title = "需要登录",
-                description = "关着的话，连上热点的人都能打开后台、改你的 SSID 和密码",
-                checked = wantEnabled,
-                onCheckedChange = { wantEnabled = it },
+    HgSheet(onDismiss = onDismiss) { dismiss ->
+        val c = HgTheme.colors
+        SheetHeader(title = "固定域名", subtitle = "连上热点后，在浏览器里输入它就能打开后台", onClose = dismiss)
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            HgTextField(
+                value = value,
+                onValueChange = { value = it.trim().lowercase().take(63) },
+                label = "域名",
+                placeholder = "gate.lan",
+                error = error,
+                helper = "至少两段，只用小写字母、数字和连字符。别用 .local，那是 mDNS 的。",
+                leadingIcon = LucideIcons.Link,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-
-            if (!enabled) {
-                Box(modifier = Modifier.padding(top = 12.dp)) {
-                    HgAlert(
-                        message = "后台目前没有登录保护。连上这个热点的任何人都能打开它。",
-                        tone = HgTone.Warning,
-                    )
-                }
-            }
-
-            if (wantEnabled) {
-                HgSeparator()
-                Column(
-                    modifier = Modifier.padding(top = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    HgInput(
-                        value = name,
-                        onValueChange = { name = it.filter { ch -> !ch.isWhitespace() }.take(32) },
-                        label = "用户名",
-                        placeholder = "admin",
-                        errorText = "用户名不能为空".takeIf { nameEmpty },
-                    )
-
-                    HgPasswordInput(
-                        value = password,
-                        onValueChange = { password = it.take(64) },
-                        revealed = showPassword,
-                        onRevealChange = { showPassword = it },
-                        label = "密码",
-                        placeholder = if (hasPassword) "留空则不修改" else "至少 $MIN_WEB_PASSWORD 位",
-                        helperText = when {
-                            hasPassword -> "已设置过密码，留空保存即保持不变"
-                            else -> "至少 $MIN_WEB_PASSWORD 位"
-                        },
-                        errorText = when {
-                            passwordTooShort -> "密码至少 $MIN_WEB_PASSWORD 位"
-                            needsFirstPassword -> "第一次启用要先设一个密码"
-                            else -> null
-                        },
-                    )
-
-                    Text(
-                        text = "密码只存不可逆的哈希，忘了就只能在这里重设。" +
-                            "连续输错 5 次会锁定 5 分钟。",
-                        style = HgTheme.typography.caption,
-                        color = colors.mutedForeground,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-                horizontalArrangement = Arrangement.End,
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 12.dp),
             ) {
-                HgButton(
-                    text = "保存",
-                    enabled = canSave,
-                    onClick = {
-                        onSave(wantEnabled, name.trim(), password.takeIf { it.isNotEmpty() })
-                        password = ""
-                    },
-                )
+                listOf("gate.lan", "hotspot.lan", "wifi.lan", "router.lan").forEach { preset ->
+                    val active = normalized == preset
+                    Box(
+                        Modifier
+                            .height(32.dp)
+                            .pressable { value = preset }
+                            .clip(HgShapes.pill)
+                            .background(if (active) c.accentSoft else c.sunken)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(preset, style = HgTheme.type.captionStrong, color = if (active) c.accentText else c.text2)
+                    }
+                }
             }
+            Text(
+                "浏览器有时会把 gate.lan 当成搜索词，输入时带上 http:// 或末尾加个 / 就好。",
+                style = HgTheme.type.caption,
+                color = c.text3,
+                modifier = Modifier.padding(top = 14.dp),
+            )
+        }
+        SheetActions {
+            HgButton(
+                text = if (enabled && normalized == current) "已在使用" else "使用这个域名",
+                onClick = { onSave(normalized) },
+                style = HgButtonStyle.Primary,
+                size = HgButtonSize.Large,
+                loading = saving,
+                enabled = error == null && normalized.isNotEmpty() && !(enabled && normalized == current),
+                fill = true,
+            )
         }
     }
 }
 
-/** 与 HotspotManager 里的校验保持一致。 */
-private const val MIN_WEB_PASSWORD = 8
+@Composable
+private fun PortSheet(current: Int, onSave: (Int) -> Unit, onDismiss: () -> Unit) {
+    var value by remember { mutableStateOf(current.toString()) }
+    val port = value.toIntOrNull()
+    val error = when {
+        value.isBlank() -> null
+        port == null || port !in 1024..65535 -> "要在 1024–65535 之间"
+        else -> null
+    }
+    HgSheet(onDismiss = onDismiss) { dismiss ->
+        SheetHeader(title = "后台端口", subtitle = "端口被别的程序占了才需要改", onClose = dismiss)
+        Column(Modifier.padding(horizontal = 18.dp)) {
+            HgTextField(
+                value = value,
+                onValueChange = { input -> value = input.filter { it.isDigit() }.take(5) },
+                label = "端口",
+                placeholder = "8080",
+                error = error,
+                helper = "改完后台会在新端口重新启动，地址里的端口也要跟着换。",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                mono = true,
+            )
+        }
+        SheetActions {
+            HgButton(
+                text = "保存",
+                onClick = {
+                    port?.let(onSave)
+                    dismiss()
+                },
+                style = HgButtonStyle.Primary,
+                size = HgButtonSize.Large,
+                enabled = error == null && port != null && port != current,
+                fill = true,
+            )
+        }
+    }
+}
+
+@Composable
+private fun IntervalSheet(current: Long, onSelect: (Long) -> Unit, onDismiss: () -> Unit) {
+    HgSheet(onDismiss = onDismiss) { dismiss ->
+        SheetHeader(title = "刷新间隔", subtitle = "多久采一次网速和设备", onClose = dismiss)
+        listOf(
+            1_000L to "最跟手，root 命令跑得最勤",
+            2_000L to "推荐，网速曲线够细",
+            3_000L to "省一点电",
+            5_000L to "更省电，曲线稍粗",
+            10_000L to "最省电",
+        ).forEach { (ms, description) ->
+            ChoiceRow(
+                title = "${ms / 1000} 秒",
+                description = description,
+                selected = current == ms,
+                onClick = {
+                    onSelect(ms)
+                    dismiss()
+                },
+            )
+        }
+    }
+}

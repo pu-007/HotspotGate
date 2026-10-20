@@ -1,126 +1,190 @@
 package com.hotspotgate.app.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hotspotgate.app.core.formatBytes
-import com.hotspotgate.app.core.formatDuration
-import com.hotspotgate.app.core.formatRate
 import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.GateState
-import com.hotspotgate.app.ui.components.HgAlert
-import com.hotspotgate.app.ui.components.HgBadge
+import com.hotspotgate.app.data.db.DeviceProfile
+import com.hotspotgate.app.ui.components.Badge
+import com.hotspotgate.app.ui.components.Banner
+import com.hotspotgate.app.ui.components.DeviceAvatar
+import com.hotspotgate.app.ui.components.EmptyState
+import com.hotspotgate.app.ui.components.HgButton
+import com.hotspotgate.app.ui.components.HgButtonSize
+import com.hotspotgate.app.ui.components.HgButtonStyle
 import com.hotspotgate.app.ui.components.HgCard
-import com.hotspotgate.app.ui.components.HgCardHeader
-import com.hotspotgate.app.ui.components.HgEmptyState
-import com.hotspotgate.app.ui.components.HgSeparator
-import com.hotspotgate.app.ui.components.HgStatusDot
-import com.hotspotgate.app.ui.components.HgTone
-import com.hotspotgate.app.ui.components.hgClickable
-import com.hotspotgate.app.ui.icons.BrandIcons
+import com.hotspotgate.app.ui.components.HgDivider
+import com.hotspotgate.app.ui.components.HgSegmented
+import com.hotspotgate.app.ui.components.HgTextField
+import com.hotspotgate.app.ui.components.SlidingRows
+import com.hotspotgate.app.ui.components.Tone
+import com.hotspotgate.app.ui.components.entrance
+import com.hotspotgate.app.ui.components.pressHighlight
+import com.hotspotgate.app.ui.components.rememberEntranceClock
 import com.hotspotgate.app.ui.icons.LucideIcons
-import com.hotspotgate.app.ui.theme.HgRadius
+import com.hotspotgate.app.ui.theme.HgSpace
 import com.hotspotgate.app.ui.theme.HgTheme
+
+enum class DeviceFilter { Online, All }
 
 @Composable
 fun DevicesScreen(
     state: GateState,
-    onEditDevice: (ClientDevice) -> Unit,
-    modifier: Modifier = Modifier,
+    /** 在线设备，已经按粘滞规则排好。 */
+    online: List<ClientDevice>,
+    allDevices: List<DeviceProfile>,
+    filter: DeviceFilter,
+    onFilterChange: (DeviceFilter) -> Unit,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    onOpenDevice: (String) -> Unit,
+    onOpenShare: () -> Unit,
 ) {
-    val clients = state.clients
+    val clock = rememberEntranceClock()
+    val onlineMacs = state.clients.mapNotNull { it.mac }.toSet()
+    var query by rememberSaveable { mutableStateOf("") }
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(HgSpace.cardGap),
     ) {
-        if (!state.status.enabled) {
-            item {
-                HgCard {
-                    HgEmptyState(
-                        title = "热点未开启",
-                        description = "打开热点后，连入的设备会显示在这里。",
-                        icon = {
-                            Icon(
-                                imageVector = LucideIcons.WifiOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                    )
+        item(key = "header") {
+            PageHeader(
+                title = "设备",
+                subtitle = when {
+                    allDevices.isEmpty() -> "${online.size} 台在线"
+                    else -> "${online.size} 台在线 · 连过 ${allDevices.size} 台"
+                },
+                modifier = Modifier.entrance(clock, 0),
+            )
+        }
+
+        item(key = "filter") {
+            HgSegmented(
+                options = DeviceFilter.entries,
+                selected = filter,
+                onSelect = onFilterChange,
+                label = {
+                    when (it) {
+                        DeviceFilter.Online -> "在线 ${online.size}"
+                        DeviceFilter.All -> if (allDevices.isEmpty()) "全部" else "全部 ${allDevices.size}"
+                    }
+                },
+                modifier = Modifier.entrance(clock, 1),
+            )
+        }
+
+        when (filter) {
+            DeviceFilter.Online -> {
+                if (online.isNotEmpty() && !state.traffic.perClientAvailable) {
+                    item(key = "offload") {
+                        Banner(
+                            title = "分设备网速暂时看不到",
+                            message = "系统的转发加速绕过了统计，总流量照常。想看每台设备的网速，去设置里打开「精确分设备流量」。",
+                            tone = Tone.Info,
+                        )
+                    }
                 }
-            }
-            return@LazyColumn
-        }
-
-        if (clients.isNotEmpty() && !state.traffic.perClientAvailable) {
-            item {
-                HgAlert(
-                    title = "分设备流量暂不可用",
-                    message = "系统的转发硬件加速绕过了统计。想要精确到每台设备，可在设置里打开「精确分设备流量」。",
-                    tone = HgTone.Warning,
-                )
-            }
-        }
-
-        item {
-            HgCard(contentPadding = PaddingValues(top = 16.dp, bottom = 4.dp)) {
-                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    HgCardHeader(
-                        title = "已连接设备",
-                        description = if (clients.isEmpty()) {
-                            "暂时没有设备连入"
+                item(key = "online-list") {
+                    HgCard(padding = PaddingValues(vertical = 6.dp), modifier = Modifier.entrance(clock, 2)) {
+                        if (online.isEmpty()) {
+                            EmptyState(
+                                icon = if (state.status.enabled) LucideIcons.Wifi else LucideIcons.WifiOff,
+                                title = if (state.status.enabled) "还没有设备连接" else "热点关着",
+                                message = if (state.status.enabled) "让对方扫一下二维码就能加入" else "开启热点后，连进来的设备会出现在这里",
+                                action = if (state.status.enabled) {
+                                    {
+                                        HgButton(
+                                            text = "显示二维码",
+                                            onClick = onOpenShare,
+                                            style = HgButtonStyle.Tonal,
+                                            size = HgButtonSize.Small,
+                                            icon = LucideIcons.QrCode,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
                         } else {
-                            "当前 ${clients.size} 台在线"
-                        },
-                        trailing = {
-                            HgBadge(
-                                text = "每 ${state.config.refreshIntervalMs / 1000} 秒刷新",
-                                tone = HgTone.Neutral,
-                            )
-                        },
+                            SlidingRows(online, keyOf = { it.id }) { index, client ->
+                                DeviceRow(
+                                    client = client,
+                                    onClick = { client.mac?.let(onOpenDevice) },
+                                    divider = index > 0,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            DeviceFilter.All -> {
+                item(key = "search") {
+                    HgTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = "搜索名字、型号、IP 或 MAC",
+                        leadingIcon = LucideIcons.Search,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     )
                 }
+                val needle = query.trim().lowercase()
+                val matched = allDevices
+                    .filter { profile ->
+                        needle.isEmpty() || listOfNotNull(
+                            profile.displayName,
+                            profile.modelIdentifier,
+                            profile.lastIp,
+                            profile.mac,
+                            profile.groupName,
+                            profile.kind.displayName,
+                        ).any { it.lowercase().contains(needle) } ||
+                            profile.tagList.any { it.lowercase().contains(needle) }
+                    }
+                    // 在线的排前面，其余按最后在线时间
+                    .sortedWith(compareByDescending<DeviceProfile> { it.mac in onlineMacs }.thenByDescending { it.lastSeenAt })
 
-                if (clients.isEmpty()) {
-                    HgEmptyState(
-                        title = "还没有设备连接",
-                        description = "让对方扫描概览页的二维码，或手动输入密码即可加入。",
-                        icon = {
-                            Icon(
-                                imageVector = LucideIcons.MonitorSmartphone,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
+                item(key = "all-list") {
+                    HgCard(padding = PaddingValues(vertical = 6.dp)) {
+                        if (matched.isEmpty()) {
+                            EmptyState(
+                                icon = LucideIcons.Search,
+                                title = if (allDevices.isEmpty()) "还没有连过设备" else "没找到",
+                                message = if (allDevices.isEmpty()) "设备连上热点之后，这里会记住它们" else "换个关键词试试",
                             )
-                        },
-                    )
-                } else {
-                    Column(modifier = Modifier.padding(top = 8.dp)) {
-                        clients.forEachIndexed { index, client ->
-                            if (index > 0) {
-                                HgSeparator(modifier = Modifier.padding(horizontal = 16.dp))
+                        } else {
+                            matched.forEachIndexed { index, profile ->
+                                key(profile.mac) {
+                                    ProfileRow(
+                                        profile = profile,
+                                        online = profile.mac in onlineMacs,
+                                        divider = index > 0,
+                                        onClick = { onOpenDevice(profile.mac) },
+                                    )
+                                }
                             }
-                            DeviceRow(client, onEdit = { onEditDevice(client) })
                         }
                     }
                 }
@@ -129,158 +193,52 @@ fun DevicesScreen(
     }
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/** 「全部」里的一行：在线的标绿，离线的写上次什么时候在；右侧是累计用量。 */
 @Composable
-private fun DeviceRow(client: ClientDevice, onEdit: () -> Unit) {
-    val colors = HgTheme.colors
-    val typography = HgTheme.typography
-    val interaction = remember { MutableInteractionSource() }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .hgClickable(interactionSource = interaction, onClick = onEdit)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-    ) {
+private fun ProfileRow(profile: DeviceProfile, online: Boolean, divider: Boolean, onClick: () -> Unit) {
+    val c = HgTheme.colors
+    Column(Modifier.fillMaxWidth()) {
+        if (divider) HgDivider(inset = 74.dp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .pressHighlight(onClick = onClick)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 品牌图标：一眼看出是苹果还是安卓，具体机型交给旁边的文字
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(HgRadius.xl)
-                    .background(colors.muted)
-                    .border(1.dp, colors.border, HgRadius.xl),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = BrandIcons.forKind(client.kind),
-                    contentDescription = client.kind.displayName,
-                    tint = colors.foreground,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
+            DeviceAvatar(profile.kind, size = 42.dp, online = online)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = client.name ?: "未知设备",
-                        style = typography.bodyMedium,
-                        color = colors.foreground,
+                        profile.displayName,
+                        style = HgTheme.type.bodyStrong,
+                        color = if (online) c.text else c.text2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    HgStatusDot(tone = if (client.online) HgTone.Success else HgTone.Neutral)
+                    if (online) Badge("在线", tone = Tone.Success)
                 }
                 Text(
-                    text = buildString {
-                        append(client.kind.displayName)
-                        client.modelIdentifier?.let { append(" · ").append(it) }
-                        append(" · ").append(formatDuration(client.connectedMillis))
+                    text = if (online) {
+                        listOfNotNull(profile.kind.displayName, profile.lastIp).joinToString(" · ")
+                    } else {
+                        "${profile.kind.displayName} · ${lastSeenLabel(profile.lastSeenAt)}"
                     },
-                    style = typography.caption,
-                    color = colors.mutedForeground,
+                    style = HgTheme.type.caption,
+                    color = c.text3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-
-            Icon(
-                imageVector = LucideIcons.Pencil,
-                contentDescription = "编辑",
-                tint = colors.mutedForeground,
-                modifier = Modifier.size(15.dp),
-            )
-        }
-
-        if (client.tags.isNotEmpty() || client.groupName != null) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                client.groupName?.let { HgBadge(text = it, tone = HgTone.Neutral) }
-                client.tags.forEach { HgBadge(text = it, tone = HgTone.Neutral) }
+            val lifetime = profile.totalRxBytes + profile.totalTxBytes
+            if (lifetime > 0) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(formatBytes(lifetime), style = HgTheme.type.captionStrong.copy(fontFeatureSettings = "tnum"), color = c.text2)
+                    Text("累计", style = HgTheme.type.micro, color = c.text4)
+                }
             }
         }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            MonoChip(text = client.ip)
-            client.mac?.let { MonoChip(text = it) }
-        }
-
-        // 累计流量给合计值，网速分上下行
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            TrafficCell(
-                label = "流量消耗",
-                value = if (client.trafficAvailable) {
-                    formatBytes(client.rxBytes + client.txBytes)
-                } else {
-                    "暂不可用"
-                },
-                available = client.trafficAvailable,
-                modifier = Modifier.weight(1f),
-            )
-            TrafficCell(
-                label = "网速 ↓ / ↑",
-                value = if (client.trafficAvailable) {
-                    "${formatRate(client.rxRate)} / ${formatRate(client.txRate)}"
-                } else {
-                    "暂不可用"
-                },
-                available = client.trafficAvailable,
-                modifier = Modifier.weight(1.4f),
-            )
-        }
-    }
-}
-
-/** 等宽字体的小标签，用来展示 IP / MAC。 */
-@Composable
-private fun MonoChip(text: String) {
-    Box(
-        modifier = Modifier
-            .clip(HgRadius.sm)
-            .background(HgTheme.colors.muted)
-            .padding(horizontal = 7.dp, vertical = 3.dp)
-    ) {
-        Text(
-            text = text,
-            style = HgTheme.typography.mono.copy(fontSize = HgTheme.typography.caption.fontSize),
-            color = HgTheme.colors.mutedForeground,
-        )
-    }
-}
-
-@Composable
-private fun TrafficCell(
-    label: String,
-    value: String,
-    available: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = HgTheme.typography.caption,
-            color = HgTheme.colors.mutedForeground,
-        )
-        Text(
-            text = value,
-            style = HgTheme.typography.bodyMedium,
-            color = if (available) HgTheme.colors.foreground else HgTheme.colors.mutedForeground,
-        )
     }
 }

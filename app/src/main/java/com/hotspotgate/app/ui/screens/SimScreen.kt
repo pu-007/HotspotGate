@@ -1,358 +1,435 @@
 package com.hotspotgate.app.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.hotspotgate.app.core.bytesMeasure
 import com.hotspotgate.app.core.formatBytes
+import com.hotspotgate.app.core.formatLimit
+import com.hotspotgate.app.core.formatDate
 import com.hotspotgate.app.data.GateState
 import com.hotspotgate.app.sim.NetworkGeneration
 import com.hotspotgate.app.sim.NetworkPreference
 import com.hotspotgate.app.sim.SimCard
-import com.hotspotgate.app.ui.components.HgAlert
-import com.hotspotgate.app.ui.components.HgBadge
-import com.hotspotgate.app.ui.components.HgButton
-import com.hotspotgate.app.ui.components.HgButtonSize
-import com.hotspotgate.app.ui.components.HgButtonVariant
-import com.hotspotgate.app.ui.components.HgCard
-import com.hotspotgate.app.ui.components.HgCardHeader
-import com.hotspotgate.app.ui.components.HgEmptyState
-import com.hotspotgate.app.ui.components.HgSeparator
-import com.hotspotgate.app.ui.components.HgTone
 import com.hotspotgate.app.ui.SimAction
 import com.hotspotgate.app.ui.SimBusy
+import com.hotspotgate.app.ui.components.Badge
+import com.hotspotgate.app.ui.components.Banner
+import com.hotspotgate.app.ui.components.CenterNote
+import com.hotspotgate.app.ui.components.EmptyState
+import com.hotspotgate.app.ui.components.HgButton
+import com.hotspotgate.app.ui.components.HgButtonSize
+import com.hotspotgate.app.ui.components.HgButtonStyle
+import com.hotspotgate.app.ui.components.HgCard
+import com.hotspotgate.app.ui.components.HgConfirmDialog
+import com.hotspotgate.app.ui.components.HgDivider
+import com.hotspotgate.app.ui.components.HgSegmented
+import com.hotspotgate.app.ui.components.HgSwitch
+import com.hotspotgate.app.ui.components.RingProgress
+import com.hotspotgate.app.ui.components.RollingNumber
+import com.hotspotgate.app.ui.components.SignalBars
+import com.hotspotgate.app.ui.components.Spinner
+import com.hotspotgate.app.ui.components.Tone
+import com.hotspotgate.app.ui.components.entrance
+import com.hotspotgate.app.ui.components.pressable
+import com.hotspotgate.app.ui.components.rememberEntranceClock
 import com.hotspotgate.app.ui.icons.LucideIcons
-import com.hotspotgate.app.ui.theme.HgRadius
+import com.hotspotgate.app.ui.theme.HgSpace
 import com.hotspotgate.app.ui.theme.HgTheme
+
+class SimActions(
+    val onSetData: (SimCard, Boolean) -> Unit,
+    val onSetPreference: (SimCard, NetworkPreference) -> Unit,
+    val onRepair: (SimCard) -> Unit,
+    val onSetDefault: (SimCard) -> Unit,
+    val onRestore: (SimCard) -> Unit,
+    val onEditQuota: (SimCard) -> Unit,
+    val onEditUsage: (SimCard) -> Unit,
+)
+
+/** 一个等用户点头的 SIM 操作。 */
+private sealed interface PendingSim {
+    val sim: SimCard
+    data class Data(override val sim: SimCard, val enabled: Boolean) : PendingSim
+    data class Preference(override val sim: SimCard, val preference: NetworkPreference) : PendingSim
+    data class Default(override val sim: SimCard) : PendingSim
+}
 
 @Composable
 fun SimScreen(
     state: GateState,
     busy: Set<SimBusy>,
-    onToggleData: (SimCard) -> Unit,
-    onTogglePreference: (SimCard) -> Unit,
-    onRepairRadio: (SimCard) -> Unit,
-    onSetDefaultData: (SimCard) -> Unit,
-    onEditQuota: (SimCard) -> Unit,
-    onEditUsage: (SimCard) -> Unit,
-    onRestoreData: (SimCard) -> Unit,
-    modifier: Modifier = Modifier,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    actions: SimActions,
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        if (state.sims.isEmpty()) {
-            item {
-                HgCard {
-                    HgEmptyState(
-                        title = "没有读到 SIM 卡",
-                        description = "确认卡已插好，且应用已获得 root 权限。",
-                        icon = {
-                            Icon(
-                                imageVector = LucideIcons.MonitorSmartphone,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        },
-                    )
-                }
-            }
-            return@LazyColumn
-        }
+    val clock = rememberEntranceClock()
+    var pending by remember { mutableStateOf<PendingSim?>(null) }
+    val dataSim = state.dataSim
 
-        items(state.sims) { sim ->
-            SimCardItem(
-                sim = sim,
-                soleCard = state.sims.size == 1,
-                busy = busy,
-                onToggleData = { onToggleData(sim) },
-                onTogglePreference = { onTogglePreference(sim) },
-                onRepairRadio = { onRepairRadio(sim) },
-                onSetDefaultData = { onSetDefaultData(sim) },
-                onEditQuota = { onEditQuota(sim) },
-                onEditUsage = { onEditUsage(sim) },
-                onRestoreData = { onRestoreData(sim) },
+    LazyColumn(
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(HgSpace.cardGap),
+    ) {
+        item(key = "header") {
+            PageHeader(
+                title = "SIM",
+                subtitle = when {
+                    state.sims.isEmpty() -> "没有读到卡"
+                    dataSim != null -> "${state.sims.size} 张卡 · ${dataSim.carrierName}给热点供网"
+                    else -> "${state.sims.size} 张卡"
+                },
+                modifier = Modifier.entrance(clock, 0),
             )
         }
 
-        item {
-            Text(
-                text = "用量统计的是这张卡的全部移动数据，包含手机自己用掉的部分——" +
-                    "运营商就是按整卡计费的。",
-                style = HgTheme.typography.caption,
-                color = HgTheme.colors.mutedForeground,
-                modifier = Modifier.padding(horizontal = 4.dp),
+        if (state.sims.isEmpty()) {
+            item(key = "empty") {
+                HgCard(modifier = Modifier.entrance(clock, 1)) {
+                    EmptyState(
+                        icon = LucideIcons.CardSim,
+                        title = "没有读到 SIM 卡",
+                        message = if (state.status.rootAvailable) "确认卡已经插好；刚插的卡要等几秒才能读到" else "读卡需要 root 权限",
+                    )
+                }
+            }
+        } else {
+            items(state.sims, key = { it.subId }) { sim ->
+                SimCardView(
+                    sim = sim,
+                    soleCard = state.sims.size == 1,
+                    busy = busy,
+                    actions = actions,
+                    onRequest = { pending = it },
+                    modifier = Modifier.entrance(clock, 1 + state.sims.indexOf(sim)),
+                )
+            }
+            item(key = "note") {
+                CenterNote(
+                    "用量是整张卡的移动数据，手机自己用的也算在内——运营商就是这么计费的。",
+                    Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+
+    pending?.let { request ->
+        val sim = request.sim
+        val feedsHotspot = sim.isDefaultData
+        when (request) {
+            is PendingSim.Data -> HgConfirmDialog(
+                title = if (request.enabled) "打开${sim.carrierName}的移动数据？" else "关掉${sim.carrierName}的移动数据？",
+                message = when {
+                    request.enabled -> "这张卡会重新开始用流量。"
+                    feedsHotspot -> "它正在给热点供网，关掉以后，连着热点的设备都会没网。"
+                    else -> "这张卡现在没在供网，关掉不影响热点。"
+                },
+                confirmText = if (request.enabled) "打开" else "关掉",
+                destructive = !request.enabled && feedsHotspot,
+                icon = LucideIcons.Power,
+                onConfirm = {
+                    pending = null
+                    actions.onSetData(sim, request.enabled)
+                },
+                onDismiss = { pending = null },
+            )
+
+            is PendingSim.Preference -> HgConfirmDialog(
+                title = "切换到「${request.preference.label}」？",
+                message = buildString {
+                    append(request.preference.description).append("。")
+                    append("切换时这张卡会重新注册网络")
+                    append(if (feedsHotspot) "，热点会断网几秒。" else "。")
+                },
+                confirmText = "切换",
+                icon = LucideIcons.Signal,
+                onConfirm = {
+                    pending = null
+                    actions.onSetPreference(sim, request.preference)
+                },
+                onDismiss = { pending = null },
+            )
+
+            is PendingSim.Default -> HgConfirmDialog(
+                title = "改由${sim.carrierName}供网？",
+                message = "切换数据卡要几秒钟，这期间连着热点的设备会短暂断网。",
+                confirmText = "切换",
+                icon = LucideIcons.CardSim,
+                onConfirm = {
+                    pending = null
+                    actions.onSetDefault(sim)
+                },
+                onDismiss = { pending = null },
             )
         }
     }
 }
 
-/** LazyColumn 的 items 扩展，避免为一个列表单独引入 foundation.lazy.items。 */
-private inline fun <T> androidx.compose.foundation.lazy.LazyListScope.items(
-    list: List<T>,
-    crossinline content: @Composable (T) -> Unit,
-) = items(list.size) { index -> content(list[index]) }
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SimCardItem(
+private fun SimCardView(
     sim: SimCard,
     soleCard: Boolean,
     busy: Set<SimBusy>,
-    onToggleData: () -> Unit,
-    onTogglePreference: () -> Unit,
-    onRepairRadio: () -> Unit,
-    onSetDefaultData: () -> Unit,
-    onEditQuota: () -> Unit,
-    onEditUsage: () -> Unit,
-    onRestoreData: () -> Unit,
+    actions: SimActions,
+    onRequest: (PendingSim) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = HgTheme.colors
-    val typography = HgTheme.typography
-
+    val c = HgTheme.colors
     fun running(action: SimAction) = SimBusy(sim.subId, action) in busy
     // 这几个操作都在改同一张卡的联网状态，一次只该有一个在跑
     val anyRunning = busy.any { it.subId == sim.subId }
 
-    HgCard {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = sim.carrierName,
-                        style = typography.cardTitle,
-                        color = colors.foreground,
-                    )
-                    HgBadge(
-                        text = sim.generation.label,
-                        tone = if (sim.generation == NetworkGeneration.NR) HgTone.Success else HgTone.Neutral,
-                    )
-                    if (sim.isDefaultData) HgBadge(text = "数据卡", tone = HgTone.Neutral)
-                    if (!sim.dataEnabled) HgBadge(text = "已断网", tone = HgTone.Danger)
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    SignalBars(sim.signalLevel)
+    HgCard(modifier = modifier, padding = PaddingValues(0.dp)) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // 头：运营商、制式、是不是数据卡；右边信号
+            Row(verticalAlignment = Alignment.Top) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text(sim.carrierName, style = HgTheme.type.h3, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (sim.inService) {
+                            Badge(
+                                sim.generation.label,
+                                tone = if (sim.generation == NetworkGeneration.NR) Tone.Info else Tone.Neutral,
+                            )
+                        } else {
+                            Badge("无服务", tone = Tone.Warning)
+                        }
+                        if (sim.isDefaultData) Badge("供网中", tone = Tone.Success)
+                    }
                     Text(
                         text = buildString {
-                            append(sim.signalLabel)
-                            sim.signalDbm?.let { append(" · ").append(it).append(" dBm") }
-                            append(" · 卡槽 ").append(sim.slotIndex + 1)
+                            append("卡槽 ").append(sim.slotIndex + 1)
+                            if (sim.radioSummary.isNotBlank()) append(" · ").append(sim.radioSummary)
                         },
-                        style = typography.caption,
-                        color = colors.mutedForeground,
+                        style = HgTheme.type.caption,
+                        color = c.text3,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SignalBars(if (sim.inService) sim.signalLevel else 0)
+                    Text(
+                        text = if (!sim.inService) "没信号" else sim.signalDbm?.let { "$it dBm" } ?: sim.signalLabel,
+                        style = HgTheme.type.micro,
+                        color = c.text3,
                     )
                 }
             }
-        }
 
-        if (sim.breached) {
-            Box(modifier = Modifier.padding(top = 12.dp)) {
-                HgAlert(
-                    title = "已达流量上限，这张卡已断网",
-                    message = "热点还开着，设备仍在局域网内，只是没有外网。",
-                    tone = HgTone.Danger,
-                    actionText = "恢复上网",
-                    onAction = onRestoreData,
+            // 出问题时的解法，最要紧的放最前
+            when {
+                sim.breached -> Banner(
+                    title = "到上限了，这张卡已断网",
+                    message = "热点还开着，设备仍在局域网里，只是没有外网。",
+                    tone = Tone.Danger,
+                    actionText = "先恢复上网",
+                    onAction = { actions.onRestore(sim) },
                     actionLoading = running(SimAction.Restore),
                     actionEnabled = !anyRunning,
                 )
-            }
-        }
 
-        // 信号明显不对劲的两种情形，各自配一个能直接点的解法。
-        // 制式缺失比 5G 弱信号更要紧——那是配置坏了，先说那个。
-        when {
-            sim.radioDegraded -> Box(modifier = Modifier.padding(top = 12.dp)) {
-                HgAlert(
+                sim.radioDegraded -> Banner(
                     title = "可用制式不全，信号会吃亏",
-                    message = "这张卡现在只开着 ${sim.radioSummary}，比出厂配置少。" +
-                        "少了回落档位，主用制式一弱就没得退，信号和稳定性都会明显变差。",
-                    tone = HgTone.Warning,
+                    message = "现在只开着 ${sim.radioSummary}，比出厂配置少，主用制式一弱就没处退。",
+                    tone = Tone.Warning,
                     actionText = "补回制式",
-                    onAction = onRepairRadio,
+                    onAction = { actions.onRepair(sim) },
                     actionLoading = running(SimAction.RepairRadio),
                     actionEnabled = !anyRunning,
                 )
-            }
 
-            sim.weakOn5g -> Box(modifier = Modifier.padding(top = 12.dp)) {
-                HgAlert(
-                    title = "5G 覆盖到这里已经很勉强",
-                    message = "格数是按 dBm 统一算的，跟 4G 一把尺子，所以这一格是真弱——" +
-                        "5G 基站密度本来就不如 4G。挪个位置通常比换制式管用；" +
-                        "要是挪不了，锁 4G 会更稳一些。",
-                    tone = HgTone.Warning,
+                sim.weakOn5g -> Banner(
+                    title = "5G 信号到这里已经很弱",
+                    message = "挪个位置通常比换制式管用；挪不了的话，锁 4G 会更稳。",
+                    tone = Tone.Warning,
                     actionText = "锁定 4G",
-                    onAction = onTogglePreference,
+                    onAction = { onRequest(PendingSim.Preference(sim, NetworkPreference.LTE_ONLY)) },
                     actionLoading = running(SimAction.Preference),
                     actionEnabled = !anyRunning,
                 )
             }
+
+            UsageBlock(sim, onEditQuota = { actions.onEditQuota(sim) })
         }
 
-        Column(modifier = Modifier.padding(top = 14.dp)) {
-            HgSeparator()
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+        HgDivider()
+
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+            ControlRow(title = "网络", subtitle = sim.preference.description) {
+                if (running(SimAction.Preference)) Spinner(c.accent, size = 16.dp)
+                HgSegmented(
+                    options = NetworkPreference.entries,
+                    selected = sim.preference,
+                    onSelect = { onRequest(PendingSim.Preference(sim, it)) },
+                    label = { if (it == NetworkPreference.PREFER_5G) "5G 优先" else "仅 4G" },
+                    height = 34.dp,
+                    enabled = !anyRunning,
+                    modifier = Modifier.width(168.dp),
+                )
+            }
+            HgDivider()
+            ControlRow(
+                title = "移动数据",
+                subtitle = when {
+                    sim.breached -> "超限后自动断开"
+                    sim.dataEnabled -> "开着"
+                    else -> "关着，这张卡不用流量"
+                },
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("本周期已用", style = typography.caption, color = colors.mutedForeground)
-                    Text(
-                        text = formatBytes(sim.consumedBytes),
-                        style = typography.metric,
-                        color = colors.foreground,
+                if (running(SimAction.Data)) Spinner(c.accent, size = 16.dp)
+                HgSwitch(
+                    checked = sim.dataEnabled,
+                    onCheckedChange = { onRequest(PendingSim.Data(sim, it)) },
+                    enabled = !anyRunning && !sim.breached,
+                )
+            }
+            if (!soleCard && !sim.isDefaultData) {
+                HgDivider()
+                ControlRow(title = "给热点供网", subtitle = "现在用的是另一张卡") {
+                    HgButton(
+                        text = "设为数据卡",
+                        onClick = { onRequest(PendingSim.Default(sim)) },
+                        style = HgButtonStyle.Tonal,
+                        size = HgButtonSize.Small,
+                        loading = running(SimAction.DefaultData),
+                        enabled = !anyRunning,
                     )
                 }
-                Column(horizontalAlignment = Alignment.End) {
-                    if (sim.quotaEnabled) {
-                        Text(
-                            "上限 ${formatBytes(sim.limitBytes)}",
-                            style = typography.caption,
-                            color = colors.mutedForeground,
-                        )
-                        Text(
-                            "剩余 ${formatBytes(sim.remainingBytes)}",
-                            style = typography.caption,
-                            color = colors.mutedForeground,
-                        )
-                    } else {
-                        Text("未设置上限", style = typography.caption, color = colors.mutedForeground)
-                    }
-                }
-            }
-
-            if (sim.quotaEnabled) {
-                QuotaBar(ratio = sim.usedRatio, breached = sim.breached)
             }
         }
 
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        HgDivider()
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             HgButton(
-                text = "流量上限",
-                onClick = onEditQuota,
-                variant = HgButtonVariant.Outline,
+                text = if (sim.quotaEnabled) "流量上限" else "设流量上限",
+                onClick = { actions.onEditQuota(sim) },
+                style = HgButtonStyle.Ghost,
                 size = HgButtonSize.Small,
+                icon = LucideIcons.Gauge,
+                modifier = Modifier.weight(1f),
+                fill = true,
             )
             HgButton(
-                text = if (sim.preference == NetworkPreference.PREFER_5G) "锁定 4G" else "恢复 5G",
-                onClick = onTogglePreference,
-                variant = HgButtonVariant.Outline,
+                text = "校准用量",
+                onClick = { actions.onEditUsage(sim) },
+                style = HgButtonStyle.Ghost,
                 size = HgButtonSize.Small,
-                enabled = !anyRunning,
-                loading = running(SimAction.Preference),
-            )
-            if (!soleCard && !sim.isDefaultData) {
-                HgButton(
-                    text = "设为数据卡",
-                    onClick = onSetDefaultData,
-                    variant = HgButtonVariant.Outline,
-                    size = HgButtonSize.Small,
-                    enabled = !anyRunning,
-                    loading = running(SimAction.DefaultData),
-                )
-            }
-            if (!sim.breached) {
-                HgButton(
-                    text = if (sim.dataEnabled) "断开数据" else "开启数据",
-                    onClick = onToggleData,
-                    variant = HgButtonVariant.Outline,
-                    size = HgButtonSize.Small,
-                    enabled = !anyRunning,
-                    loading = running(SimAction.Data),
-                )
-            }
-            HgButton(
-                text = "调整用量",
-                onClick = onEditUsage,
-                variant = HgButtonVariant.Ghost,
-                size = HgButtonSize.Small,
+                icon = LucideIcons.Pencil,
+                modifier = Modifier.weight(1f),
+                fill = true,
             )
         }
     }
 }
 
-/** 四格信号条。用高度差表示强弱，比一串数字直观。 */
+/** 用量：左边圆环，右边数字和周期。 */
 @Composable
-private fun SignalBars(level: Int) {
-    val colors = HgTheme.colors
+private fun UsageBlock(sim: SimCard, onEditQuota: () -> Unit) {
+    val c = HgTheme.colors
+    val ringColor = when {
+        sim.breached -> c.danger
+        sim.usedRatio >= 0.8f -> c.warning
+        else -> c.accent
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        RingProgress(
+            progress = if (sim.quotaEnabled) sim.usedRatio else 0f,
+            size = 108.dp,
+            stroke = 10.dp,
+            color = ringColor,
+            modifier = Modifier.pressable(pressedScale = 0.96f, onClick = onEditQuota),
+        ) {
+            if (sim.quotaEnabled) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "${(sim.usedRatio * 100).toInt()}%",
+                        style = HgTheme.type.metric,
+                        color = if (sim.usedRatio >= 0.8f) ringColor else c.text,
+                    )
+                    Text("已用", style = HgTheme.type.micro, color = c.text3)
+                }
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Icon(LucideIcons.Gauge, contentDescription = null, tint = c.text4, modifier = Modifier.size(20.dp))
+                    Text("未设上限", style = HgTheme.type.micro, color = c.text3)
+                }
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text("本周期已用", style = HgTheme.type.captionStrong, color = c.text3)
+            val used = bytesMeasure(sim.consumedBytes)
+            Row(verticalAlignment = Alignment.Bottom) {
+                RollingNumber(
+                    text = used.value,
+                    value = sim.consumedBytes.toDouble(),
+                    style = HgTheme.type.metric.copy(fontSize = HgTheme.type.h1.fontSize),
+                    color = c.text,
+                )
+                Text(used.unit, style = HgTheme.type.calloutStrong, color = c.text3, modifier = Modifier.padding(start = 3.dp, bottom = 3.dp))
+            }
+            if (sim.quotaEnabled) {
+                Text(
+                    "上限 ${formatLimit(sim.limitBytes)} · 还剩 ${formatBytes(sim.remainingBytes)}",
+                    style = HgTheme.type.caption,
+                    color = c.text2,
+                )
+            }
+            if (sim.periodStartAt > 0) {
+                Text(
+                    text = if (sim.periodEndAt > 0) {
+                        "${formatDate(sim.periodStartAt)} – ${formatDate(sim.periodEndAt)}"
+                    } else {
+                        "从 ${formatDate(sim.periodStartAt)} 起"
+                    },
+                    style = HgTheme.type.caption,
+                    color = c.text4,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlRow(
+    title: String,
+    subtitle: String?,
+    content: @Composable () -> Unit,
+) {
+    val c = HgTheme.colors
     Row(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        (1..4).forEach { bar ->
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height((4 + bar * 3).dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(if (bar <= level) colors.foreground else colors.border)
-            )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = HgTheme.type.body, color = c.text)
+            if (subtitle != null) Text(subtitle, style = HgTheme.type.caption, color = c.text3)
         }
-    }
-}
-
-@Composable
-private fun QuotaBar(ratio: Float, breached: Boolean) {
-    val colors = HgTheme.colors
-    val fill = when {
-        breached -> colors.destructive
-        ratio >= 0.8f -> colors.warning
-        else -> colors.foreground
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 10.dp)
-            .height(6.dp)
-            .clip(HgRadius.pill)
-            .background(colors.muted)
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(ratio.coerceIn(0f, 1f).coerceAtLeast(if (ratio > 0f) 0.02f else 0f))
-                .height(6.dp)
-                .clip(HgRadius.pill)
-                .background(fill)
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            content()
+        }
     }
 }

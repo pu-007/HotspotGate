@@ -1,33 +1,23 @@
-import { siAndroid, siApple } from 'simple-icons'
-import { HelpCircle, Terminal } from 'lucide-react'
+import { MonitorSmartphone, Terminal } from 'lucide-react'
 
+import type { DeviceKind } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
-export type DeviceKind =
-  | 'IPHONE'
-  | 'IPAD'
-  | 'MAC'
-  | 'ANDROID'
-  | 'WINDOWS'
-  | 'LINUX'
-  | 'APPLE_OTHER'
-  | 'UNKNOWN'
-
-/**
- * Windows 的四窗格标志。
- *
- * simple-icons 已经移除了微软系列图标，所以这里用通用的四方格几何造型自绘，
- * 辨识度够用，也不牵扯品牌素材。
+/*
+ * 平台标志的路径与 App 端 ui/icons/BrandIcons.kt 一致：
+ * Apple / Android 取自 Simple Icons（CC0），Windows 四窗格是通用几何造型自绘。
+ * 直接内联路径，不再为两条 path 引入整个 simple-icons 包。
  */
-function WindowsGlyph({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden>
-      <path d="M0 3.449 9.75 2.1v9.451H0zM10.949 1.949 24 0v11.4H10.949zM0 12.6h9.75v9.451L0 20.699zM10.949 12.6H24V24l-13.051-1.801z" />
-    </svg>
-  )
-}
+const APPLE_PATH =
+  'M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701'
 
-function BrandGlyph({ path, className }: { path: string; className?: string }) {
+const ANDROID_PATH =
+  'M18.4395 5.5586c-.675 1.1664-1.352 2.3318-2.0274 3.498-.0366-.0155-.0742-.0286-.1113-.043-1.8249-.6957-3.484-.8-4.42-.787-1.8551.0185-3.3544.4643-4.2597.8203-.084-.1494-1.7526-3.021-2.0215-3.4864a1.1451 1.1451 0 0 0-.1406-.1914c-.3312-.364-.9054-.4859-1.379-.203-.475.282-.7136.9361-.3886 1.5019 1.9466 3.3696-.0966-.2158 1.9473 3.3593.0172.031-.4946.2642-1.3926 1.0177C2.8987 12.176.452 14.772 0 18.9902h24c-.119-1.1108-.3686-2.099-.7461-3.0683-.7438-1.9118-1.8435-3.2928-2.7402-4.1836a12.1048 12.1048 0 0 0-2.1309-1.6875c.6594-1.122 1.312-2.2559 1.9649-3.3848.2077-.3615.1886-.7956-.0079-1.1191a1.1001 1.1001 0 0 0-.8515-.5332c-.5225-.0536-.9392.3128-1.0488.5449zm-.0391 8.461c.3944.5926.324 1.3306-.1563 1.6503-.4799.3197-1.188.0985-1.582-.4941-.3944-.5927-.324-1.3307.1563-1.6504.4727-.315 1.1812-.1086 1.582.4941zM7.207 13.5273c.4803.3197.5506 1.0577.1563 1.6504-.394.5926-1.1038.8138-1.584.4941-.48-.3197-.5503-1.0577-.1563-1.6504.4008-.6021 1.1087-.8106 1.584-.4941z'
+
+const WINDOWS_PATH =
+  'M0 3.449 9.75 2.1v9.451H0zM10.949 1.949 24 0v11.4H10.949zM0 12.6h9.75v9.451L0 20.699zM10.949 12.6H24V24l-13.051-1.801z'
+
+function Glyph({ path, className }: { path: string; className?: string }) {
   return (
     <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden>
       <path d={path} />
@@ -36,59 +26,69 @@ function BrandGlyph({ path, className }: { path: string; className?: string }) {
 }
 
 /**
- * 设备图标。
- *
- * 用品牌标志而不是设备轮廓——用户想一眼看出的是「这台是苹果还是安卓」，
- * 至于是 iPhone 还是 iPad，旁边的文字已经写清楚了。
- * 统一用 currentColor，颜色交给外层控制，避免品牌色破坏整体的克制配色。
+ * 设备图标。用平台标志而不是设备轮廓——用户想一眼看出的是「苹果还是安卓」，
+ * 具体是 iPhone 还是 iPad，头像的颜色和旁边的文字已经区分开了。
  */
 export function DeviceIcon({ kind, className }: { kind: DeviceKind; className?: string }) {
-  const size = cn('size-full', className)
-
   switch (kind) {
     case 'IPHONE':
     case 'IPAD':
     case 'MAC':
     case 'APPLE_OTHER':
-      return <BrandGlyph path={siApple.path} className={size} />
+      return <Glyph path={APPLE_PATH} className={cn('-translate-y-[0.5px]', className)} />
     case 'ANDROID':
-      return <BrandGlyph path={siAndroid.path} className={size} />
+      return <Glyph path={ANDROID_PATH} className={className} />
     case 'WINDOWS':
-      return <WindowsGlyph className={size} />
+      return <Glyph path={WINDOWS_PATH} className={cn('scale-[0.86]', className)} />
     case 'LINUX':
-      return <Terminal className={size} strokeWidth={2} />
+      return <Terminal className={className} />
     default:
-      return <HelpCircle className={size} strokeWidth={2} />
+      return <MonitorSmartphone className={className} />
   }
 }
 
-/** 带底色方块的设备头像。 */
+/** 规范 2.3：类型色圆角方块，浅底 + 同色系深色图标。 */
+const KIND_COLORS: Record<DeviceKind, string> = {
+  MAC: 'bg-kind-mac-bg text-kind-mac-fg',
+  IPHONE: 'bg-kind-apple-bg text-kind-apple-fg',
+  IPAD: 'bg-kind-apple-bg text-kind-apple-fg',
+  APPLE_OTHER: 'bg-kind-apple-bg text-kind-apple-fg',
+  ANDROID: 'bg-kind-android-bg text-kind-android-fg',
+  WINDOWS: 'bg-kind-windows-bg text-kind-windows-fg',
+  LINUX: 'bg-kind-linux-bg text-kind-linux-fg',
+  UNKNOWN: 'bg-kind-unknown-bg text-kind-unknown-fg',
+}
+
+const SIZES = {
+  sm: 'size-8 rounded-[10px] [&_svg]:size-4',
+  md: 'size-9 rounded-block [&_svg]:size-[18px]',
+  lg: 'size-14 rounded-[16px] [&_svg]:size-[26px]',
+}
+
+/** 设备头像。离线设备整体降到 50% 不透明度。 */
 export function DeviceAvatar({
   kind,
+  size = 'md',
+  offline = false,
   className,
 }: {
   kind: DeviceKind
+  size?: keyof typeof SIZES
+  offline?: boolean
   className?: string
 }) {
   return (
-    <div
+    <span
+      aria-hidden
       className={cn(
-        'flex size-9 shrink-0 items-center justify-center rounded-xl border bg-muted/60 text-foreground',
+        'flex shrink-0 items-center justify-center transition-opacity',
+        KIND_COLORS[kind] ?? KIND_COLORS.UNKNOWN,
+        SIZES[size],
+        offline && 'opacity-50',
         className,
       )}
     >
-      <DeviceIcon kind={kind} className="size-[18px]" />
-    </div>
+      <DeviceIcon kind={kind} />
+    </span>
   )
-}
-
-export const KIND_LABELS: Record<DeviceKind, string> = {
-  IPHONE: 'iPhone',
-  IPAD: 'iPad',
-  MAC: 'Mac',
-  ANDROID: 'Android',
-  WINDOWS: 'Windows',
-  LINUX: 'Linux',
-  APPLE_OTHER: 'Apple 设备',
-  UNKNOWN: '未知设备',
 }

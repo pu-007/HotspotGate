@@ -3,6 +3,50 @@ package com.hotspotgate.app.sim
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
 
+/**
+ * 运营商名的中文写法。
+ *
+ * 系统给的名字看卡和固件心情：同一张联通卡，有的机器报「中国联通」，有的报「China Unicom」，
+ * 还有「CHN-UNICOM」。界面上统一成用户最熟悉的那个。
+ */
+object CarrierNames {
+    private val ALIASES = listOf(
+        "中国移动" to listOf("china mobile", "chn-cmcc", "cmcc", "中国移动"),
+        "中国联通" to listOf("china unicom", "chn-unicom", "cucc", "unicom", "中国联通"),
+        "中国电信" to listOf("china telecom", "chn-ct", "ctcc", "中国电信"),
+        "中国广电" to listOf("china broadnet", "cbn", "中国广电", "broadnet"),
+    )
+
+    fun localize(raw: String): String {
+        val key = raw.trim().lowercase()
+        if (key.isEmpty()) return raw
+        return ALIASES.firstOrNull { (_, names) -> names.any { key == it || key.contains(it) } }?.first ?: raw.trim()
+    }
+
+    /**
+     * 按运营商代码认人。没信号的时候系统给的运营商名会变成「没有服务」，
+     * 但卡里的 MCC/MNC 不会变——460-15 永远是广电。
+     */
+    fun fromMccMnc(mcc: String?, mnc: String?): String? {
+        if (mcc != "460" || mnc.isNullOrBlank()) return null
+        return when (mnc.padStart(2, '0')) {
+            "00", "02", "04", "07", "08", "13", "20" -> "中国移动"
+            "01", "06", "09", "10" -> "中国联通"
+            "03", "05", "11", "12" -> "中国电信"
+            "15" -> "中国广电"
+            else -> null
+        }
+    }
+
+    /** 系统在没服务时塞进运营商名的那些说法。 */
+    fun isNoService(raw: String): Boolean {
+        val key = raw.trim().lowercase()
+        return NO_SERVICE.any { key.contains(it) }
+    }
+
+    private val NO_SERVICE = listOf("没有服务", "无服务", "no service", "emergency", "紧急", "searching", "正在搜索")
+}
+
 /** 从系统读出来的一张卡的原始信息（不含流量与配额）。 */
 data class SimSnapshot(
     val subId: Int,
@@ -14,6 +58,8 @@ data class SimSnapshot(
     val signalDbm: Int?,
     val isDefaultData: Boolean,
     val dataEnabled: Boolean,
+    /** 卡注册上网络了没有。没注册上的卡信号、制式都没有意义。 */
+    val inService: Boolean,
     val preference: NetworkPreference,
     /**
      * 当前允许的网络类型掩码。
@@ -56,9 +102,11 @@ object SimReader {
      * 按行取而不是全局 grep 第一条——双卡时每张卡都有自己的一份。
      */
     private val ALLOWED_MASK_REGEX = Regex("""allowedNetworkTypesForReasons=user=(\d+)""")
+    private val MCC_REGEX = Regex("""\bmcc=(\d{3})\b""")
+    private val MNC_REGEX = Regex("""\bmnc=(\d{2,3})\b""")
 
     suspend fun read(): List<SimSnapshot> {
-        val output = RootShell.exec(buildCommand(), timeoutMs = 15_000)
+        val output = RootShell.slow.exec(buildCommand(), timeoutMs = 15_000)
         if (!output.ok) {
             Logx.w("读取 SIM 信息失败：${output.text.take(120)}")
             return emptyList()
@@ -82,10 +130,16 @@ object SimReader {
         return subs.map { sub ->
             val radio = radioBySlot[sub.slotIndex]
             val factoryMask = RadioProfile.factoryMask(sub.slotIndex)
+            val inService = sub.carrierName.isNotBlank() && !CarrierNames.isNoService(sub.carrierName)
             SimSnapshot(
                 subId = sub.subId,
                 slotIndex = sub.slotIndex,
-                carrierName = sub.carrierName.ifBlank { "未知运营商" },
+                // 有服务就用系统给的名字（换成统一的中文写法）；没服务时系统只会说「没有服务」，
+                // 那就按卡里的运营商代码认，实在认不出才退回「SIM 1」
+                carrierName = when {
+                    inService -> CarrierNames.localize(sub.carrierName)
+                    else -> CarrierNames.fromMccMnc(sub.mcc, sub.mnc) ?: "SIM ${sub.slotIndex + 1}"
+                },
                 displayName = sub.displayName.ifBlank { "SIM ${sub.slotIndex + 1}" },
                 generation = radio?.generation ?: NetworkGeneration.UNKNOWN,
                 // 自己按 dBm 分档，别照抄系统那套各制式不统一的阈值（见 SignalScale）；
@@ -95,6 +149,7 @@ object SimReader {
                 isDefaultData = sub.subId == defaultDataSubId,
                 // 没有 mobile_data<subId> 这一项时按开启算：系统默认就是开的
                 dataEnabled = settings.mobileData[sub.subId] ?: true,
+                inService = inService,
                 preference = NetworkPreference.fromAllowedMask(sub.allowedMask),
                 allowedMask = sub.allowedMask,
                 radioDegraded = RadioProfile.isDegraded(sub.allowedMask, factoryMask),
@@ -137,6 +192,8 @@ object SimReader {
         val carrierName: String,
         /** 允许的网络类型掩码，0 表示没读到。 */
         val allowedMask: Long,
+        val mcc: String?,
+        val mnc: String?,
     )
 
     private fun parseSubscriptions(lines: List<String>): List<ParsedSub> =
@@ -149,6 +206,8 @@ object SimReader {
                 carrierName = match.groupValues[4].trim(),
                 allowedMask = ALLOWED_MASK_REGEX.find(line)
                     ?.groupValues?.get(1)?.toLongOrNull() ?: 0L,
+                mcc = MCC_REGEX.find(line)?.groupValues?.get(1),
+                mnc = MNC_REGEX.find(line)?.groupValues?.get(1),
             )
         }
             // dumpsys 会把同一张卡打印多次，按 subId 去重

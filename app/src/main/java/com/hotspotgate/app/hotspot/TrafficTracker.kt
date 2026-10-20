@@ -39,6 +39,9 @@ class TrafficTracker {
     private var lastRawTx = 0L
 
     private var lastPerClientTotal = 0L
+
+    /** 上一轮读到的分设备计数。偶尔一轮读不到时拿它顶上，别让界面上的数字忽有忽无。 */
+    private var lastPerClient: Map<String, ClientTraffic> = emptyMap()
     private var lastTotalForOffloadCheck = 0L
     private var offloadSuspicion = 0
     private var perClientUsable = true
@@ -51,6 +54,7 @@ class TrafficTracker {
         lastTotalForOffloadCheck = 0L
         offloadSuspicion = 0
         perClientUsable = true
+        lastPerClient = emptyMap()
         trackedIps.clear()
         chainsReady = false
     }
@@ -93,8 +97,9 @@ class TrafficTracker {
         val downlink = readChain(CHAIN_DL, byDestination = true)
         val uplink = readChain(CHAIN_UL, byDestination = false)
         if (downlink == null || uplink == null) {
-            perClientUsable = false
-            return emptyMap()
+            // 读失败多半是 iptables 跟 netd 抢锁，不代表统计坏了。沿用上一轮的数，
+            // 下一轮读到了自然接上；要是真坏了，offload 检测会在几轮之后给出结论。
+            return clientIps.associateWith { lastPerClient[it] ?: ClientTraffic(0L, 0L) }
         }
 
         val result = clientIps.associateWith { ip ->
@@ -102,6 +107,7 @@ class TrafficTracker {
         }
 
         detectOffload(result, sessionTotal)
+        lastPerClient = result
         return result
     }
 
@@ -136,11 +142,11 @@ class TrafficTracker {
         if (chainsReady) return true
         val result = RootShell.exec(
             buildString {
-                append("iptables -N $CHAIN_DL 2>/dev/null; ")
-                append("iptables -N $CHAIN_UL 2>/dev/null; ")
-                append("iptables -C FORWARD -j $CHAIN_DL 2>/dev/null || iptables -I FORWARD 1 -j $CHAIN_DL; ")
-                append("iptables -C FORWARD -j $CHAIN_UL 2>/dev/null || iptables -I FORWARD 1 -j $CHAIN_UL; ")
-                append("iptables -L $CHAIN_DL -n >/dev/null 2>&1 && echo READY")
+                append("hg_ipt iptables -w -N $CHAIN_DL 2>/dev/null; ")
+                append("hg_ipt iptables -w -N $CHAIN_UL 2>/dev/null; ")
+                append("hg_ipt iptables -w -C FORWARD -j $CHAIN_DL 2>/dev/null || hg_ipt iptables -w -I FORWARD 1 -j $CHAIN_DL; ")
+                append("hg_ipt iptables -w -C FORWARD -j $CHAIN_UL 2>/dev/null || hg_ipt iptables -w -I FORWARD 1 -j $CHAIN_UL; ")
+                append("hg_ipt iptables -w -L $CHAIN_DL -n >/dev/null 2>&1 && echo READY")
             }
         )
         chainsReady = result.stdout.any { it.trim() == "READY" }
@@ -158,8 +164,8 @@ class TrafficTracker {
         }
 
         val command = newIps.joinToString("; ") { ip ->
-            "iptables -C $CHAIN_DL -d $ip 2>/dev/null || iptables -A $CHAIN_DL -d $ip; " +
-                "iptables -C $CHAIN_UL -s $ip 2>/dev/null || iptables -A $CHAIN_UL -s $ip"
+            "hg_ipt iptables -w -C $CHAIN_DL -d $ip 2>/dev/null || hg_ipt iptables -w -A $CHAIN_DL -d $ip; " +
+                "hg_ipt iptables -w -C $CHAIN_UL -s $ip 2>/dev/null || hg_ipt iptables -w -A $CHAIN_UL -s $ip"
         }
         RootShell.exec(command)
         trackedIps.addAll(newIps)
@@ -171,7 +177,7 @@ class TrafficTracker {
      * `iptables -L -n -v -x` 的行里 target 为空，列会错位，所以直接从行内找那个非通配的 IP。
      */
     private suspend fun readChain(chain: String, byDestination: Boolean): Map<String, Long>? {
-        val result = RootShell.exec("iptables -L $chain -n -v -x 2>/dev/null")
+        val result = RootShell.exec("hg_ipt iptables -w -L $chain -n -v -x 2>/dev/null")
         if (!result.ok) return null
 
         val map = mutableMapOf<String, Long>()
@@ -196,12 +202,12 @@ class TrafficTracker {
         if (!chainsReady) return
         RootShell.exec(
             buildString {
-                append("iptables -D FORWARD -j $CHAIN_DL 2>/dev/null; ")
-                append("iptables -D FORWARD -j $CHAIN_UL 2>/dev/null; ")
-                append("iptables -F $CHAIN_DL 2>/dev/null; ")
-                append("iptables -F $CHAIN_UL 2>/dev/null; ")
-                append("iptables -X $CHAIN_DL 2>/dev/null; ")
-                append("iptables -X $CHAIN_UL 2>/dev/null")
+                append("hg_ipt iptables -w -D FORWARD -j $CHAIN_DL 2>/dev/null; ")
+                append("hg_ipt iptables -w -D FORWARD -j $CHAIN_UL 2>/dev/null; ")
+                append("hg_ipt iptables -w -F $CHAIN_DL 2>/dev/null; ")
+                append("hg_ipt iptables -w -F $CHAIN_UL 2>/dev/null; ")
+                append("hg_ipt iptables -w -X $CHAIN_DL 2>/dev/null; ")
+                append("hg_ipt iptables -w -X $CHAIN_UL 2>/dev/null")
             }
         )
         chainsReady = false

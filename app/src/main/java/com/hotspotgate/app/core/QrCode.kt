@@ -19,7 +19,7 @@ object QrCode {
     fun bitmap(
         content: String,
         size: Int,
-        foreground: Int = Color.parseColor("#1C1917"),
+        foreground: Int = Color.parseColor("#0B3D4A"),
         background: Int = Color.WHITE,
     ): Bitmap? {
         if (content.isBlank() || size <= 0) return null

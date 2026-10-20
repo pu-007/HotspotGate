@@ -22,11 +22,10 @@ class Converters {
     entities = [
         DeviceProfile::class,
         TrafficSample::class,
-        QuotaState::class,
         SimUsage::class,
         IfaceCounter::class,
     ],
-    version = 2,
+    version = 4,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -34,7 +33,6 @@ abstract class GateDatabase : RoomDatabase() {
 
     abstract fun deviceProfiles(): DeviceProfileDao
     abstract fun traffic(): TrafficDao
-    abstract fun quota(): QuotaDao
     abstract fun simUsage(): SimUsageDao
     abstract fun ifaceCounters(): IfaceCounterDao
 
@@ -79,13 +77,32 @@ abstract class GateDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 → v3：删掉旧的全局流量上限表。
+         *
+         * 那个上限按「经热点转发的量」算，跟运营商按整卡计费的口径对不上，
+         * 早就被按卡设置的上限取代了，留着只会让两套数字打架。
+         */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS quota_state")
+            }
+        }
+
+        /** v3 → v4：设备档案记下「这次连接从什么时候开始」，应用重启后连接时长不归零。 */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE device_profiles ADD COLUMN sessionStartAt INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun get(context: Context): GateDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(
                 context.applicationContext,
                 GateDatabase::class.java,
                 "hotspotgate.db",
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 // 兜底：万一遇到没写迁移的旧库，宁可重建也别让应用起不来
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()

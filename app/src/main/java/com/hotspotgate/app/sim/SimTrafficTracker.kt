@@ -111,7 +111,7 @@ class SimTrafficTracker(context: Context) {
             "echo \"$iface \$(cat /sys/class/net/$iface/statistics/rx_bytes 2>/dev/null || echo -1) " +
                 "\$(cat /sys/class/net/$iface/statistics/tx_bytes 2>/dev/null || echo -1)\""
         }
-        val result = RootShell.exec(command)
+        val result = RootShell.slow.exec(command)
         if (!result.ok) return emptyMap()
 
         return result.stdout.mapNotNull { line ->
@@ -127,7 +127,7 @@ class SimTrafficTracker(context: Context) {
     private suspend fun refreshBindingsIfNeeded(now: Long) {
         if (bindings.isNotEmpty() && now - bindingsRefreshedAt < BINDING_TTL_MS) return
 
-        val result = RootShell.exec(
+        val result = RootShell.slow.exec(
             // 同样不能用 {n,m}，toybox grep 不支持；整行取出在 Kotlin 里解析
             "dumpsys netstats 2>/dev/null | grep -E 'iface=rmnet' | head -20",
             timeoutMs = 15_000,

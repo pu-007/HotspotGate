@@ -3,23 +3,28 @@ package com.hotspotgate.app.data
 import android.os.SystemClock
 
 /** 热点安全类型。取值直接对应 `cmd wifi start-softap` 的安全参数。 */
-enum class SecurityType(val cmdValue: String, val label: String, val qrAuth: String) {
-    WPA2("wpa2", "WPA2", "WPA"),
-    WPA3_TRANSITION("wpa3_transition", "WPA2/WPA3 混合", "WPA"),
-    WPA3("wpa3", "WPA3", "SAE"),
-    OPEN("open", "开放（无密码）", "nopass");
+enum class SecurityType(
+    val cmdValue: String,
+    val label: String,
+    val qrAuth: String,
+    val description: String,
+) {
+    WPA2("wpa2", "WPA2", "WPA", "兼容性最好，几乎所有设备都能连"),
+    WPA3_TRANSITION("wpa3_transition", "WPA2/WPA3", "WPA", "新设备走 WPA3，老设备自动回落 WPA2"),
+    WPA3("wpa3", "WPA3", "SAE", "最安全，但部分老设备连不上"),
+    OPEN("open", "开放", "nopass", "不需要密码，范围内谁都能连");
 
     val needsPassword: Boolean get() = this != OPEN
 }
 
 /** 热点频段。 */
-enum class Band(val cmdValue: String, val label: String) {
-    BAND_5G("5", "5 GHz（更快，默认）"),
-    BAND_2G("2", "2.4 GHz（穿墙和兼容性更好）"),
-    ANY("any", "自动");
+enum class Band(val cmdValue: String, val label: String, val description: String) {
+    BAND_5G("5", "5 GHz", "更快，穿墙稍弱"),
+    BAND_2G("2", "2.4 GHz", "穿墙和老设备兼容性更好"),
+    ANY("any", "自动", "交给系统挑");
 }
 
-/** 流量配额的统计周期。 */
+/** 流量配额的统计周期。按卡设置的流量上限用它。 */
 enum class QuotaPeriod(val label: String) {
     /** 每月固定一天重置，对应运营商账单日。 */
     MONTHLY("每月账单日重置"),
@@ -28,6 +33,16 @@ enum class QuotaPeriod(val label: String) {
     /** 只能手动重置。 */
     MANUAL("仅手动重置"),
 }
+
+/** App 的外观。Web 后台的外观存在浏览器里，各管各的。 */
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}
+
+/** 固定域名的默认值，也是 README 里写的那个。 */
+const val DEFAULT_LAN_DOMAIN = "gate.lan"
 
 /** 用户可配置项，持久化在 DataStore 中。 */
 data class HotspotConfig(
@@ -51,7 +66,11 @@ data class HotspotConfig(
      */
     val preciseClientTraffic: Boolean = false,
     val webPort: Int = 8080,
-    val refreshIntervalMs: Long = 3_000L,
+    /**
+     * 热点采样间隔。两秒一轮是网速曲线能看出起伏的下限，
+     * 再快也只是多跑几条 root 命令，读数不会更准。
+     */
+    val refreshIntervalMs: Long = 2_000L,
 
     /**
      * Web 后台的登录凭据。
@@ -66,16 +85,16 @@ data class HotspotConfig(
     val webAuthHash: String = "",
 
     /**
-     * 流量配额。
+     * 固定域名入口（见 [com.hotspotgate.app.lan.LanDomainService]）。
      *
-     * 统计口径是**经热点转发的总量**（AP 网卡上下行之和），也就是别人通过这台手机
-     * 用掉的量。达到上限后关闭移动数据，热点本身不会断，已连的设备仍在局域网里。
+     * 系统每次给热点挑的网段都是随机的，后台 IP 跟着变；有了它，
+     * 连上热点的设备永远可以用 `http://gate.lan:8080` 打开后台。
      */
-    val quotaEnabled: Boolean = false,
-    val quotaLimitBytes: Long = 80L * 1024 * 1024 * 1024,
-    val quotaPeriod: QuotaPeriod = QuotaPeriod.MONTHLY,
-    /** 自然月周期的重置日（1–28，避开月末不存在的日期）。 */
-    val quotaResetDay: Int = 1,
+    val lanDomainEnabled: Boolean = true,
+    val lanDomain: String = DEFAULT_LAN_DOMAIN,
+
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+
     /** 上次已知的 AP 网卡名，冷启动时用来跳过一次昂贵的 dumpsys 探测。 */
     val lastApInterface: String = "",
     /**
@@ -99,14 +118,45 @@ data class HotspotConfig(
             .replace(":", "\\:")
             .replace("\"", "\\\"")
 
+    /** 热点本身（SSID / 密码 / 加密 / 频段）有没有变，变了才需要重开热点。 */
+    fun hotspotDiffers(other: HotspotConfig): Boolean =
+        ssid != other.ssid || password != other.password ||
+            security != other.security || band != other.band
+
     /** 校验配置是否可用于开启热点，返回不可用的原因。 */
     fun validate(): String? = when {
-        ssid.isBlank() -> "SSID 不能为空"
-        ssid.toByteArray(Charsets.UTF_8).size > 32 -> "SSID 超过 32 字节"
+        ssid.isBlank() -> "网络名称不能为空"
+        ssid.toByteArray(Charsets.UTF_8).size > 32 -> "网络名称太长了（最多 32 字节，一个汉字算 3 个）"
         security.needsPassword && password.length < 8 -> "密码至少 8 位"
         security.needsPassword && password.length > 63 -> "密码不能超过 63 位"
-        webPort !in 1024..65535 -> "Web 端口需在 1024–65535 之间"
-        else -> null
+        webPort !in 1024..65535 -> "端口需在 1024–65535 之间"
+        else -> LanDomainRules.validate(lanDomain)
+    }
+}
+
+/**
+ * 固定域名的格式约束。
+ *
+ * 除了 DNS 本身的规矩，还有两条是为这个场景加的：
+ * - 至少两段：浏览器地址栏里敲单个词会被当成搜索，`gate` 根本打不开；
+ * - 不能是 `.local`：那是 mDNS 的地盘，苹果设备问 `.local` 只走组播、不问 DNS，配了也解析不到。
+ */
+object LanDomainRules {
+
+    private val LABEL = Regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+    fun normalize(raw: String): String = raw.trim().trimEnd('.').lowercase()
+
+    fun validate(domain: String): String? {
+        if (domain.isEmpty()) return "域名不能为空"
+        // 编码后要塞进一条 iptables 规则做整串匹配，限个长度，也省得有人填一整段 URL
+        if (domain.length > 63) return "域名太长了，短一点更好记"
+        val labels = domain.split('.')
+        if (labels.size < 2) return "至少要有两段，比如 gate.lan"
+        if (labels.any { !LABEL.matches(it) }) return "只能用小写字母、数字和连字符"
+        if (labels.last() == "local") return ".local 是给 mDNS 用的，换一个后缀，比如 .lan"
+        if (labels.last().all { it.isDigit() }) return "最后一段不能全是数字"
+        return null
     }
 }
 
@@ -115,6 +165,8 @@ data class HotspotStatus(
     val enabled: Boolean = false,
     val ssid: String? = null,
     val gatewayIpv4: String? = null,
+    /** 热点网段的前缀长度，用来判断请求是不是来自热点内部。 */
+    val prefixLength: Int = 24,
     val interfaceName: String? = null,
     val clientCount: Int = 0,
     val rootAvailable: Boolean = false,
@@ -174,6 +226,9 @@ data class ClientDevice(
 ) {
     val connectedMillis: Long
         get() = if (firstSeenAt > 0) (if (online) System.currentTimeMillis() else lastSeenAt) - firstSeenAt else 0L
+
+    /** 实时总速率，排序用。 */
+    val totalRate: Long get() = rxRate + txRate
 }
 
 /**
@@ -191,8 +246,27 @@ data class TrafficSnapshot(
     val rxRate: Long = 0L,
     /** 实时上行速率，字节/秒。 */
     val txRate: Long = 0L,
+    /** 今天零点以来经热点转发的量。跨热点重开、跨应用重启都连续。 */
+    val todayRx: Long = 0L,
+    val todayTx: Long = 0L,
     val perClientAvailable: Boolean = false,
     val capturedAt: Long = 0L,
+)
+
+/** 一个速率采样点，画实时波形用。 */
+data class RateSample(val at: Long, val rx: Long, val tx: Long)
+
+/**
+ * 后台固定入口的状态。
+ *
+ * [enabled] 是用户的意愿，[active] 是实际情况：DNS 小服务在跑、拦截规则也装上了才算。
+ * 两者不一致时 [error] 说明卡在哪。
+ */
+data class LanAccess(
+    val domain: String = DEFAULT_LAN_DOMAIN,
+    val enabled: Boolean = true,
+    val active: Boolean = false,
+    val error: String? = null,
 )
 
 /** 服务对外暴露的完整状态，App 与 Web 后台共用同一份。 */
@@ -201,9 +275,23 @@ data class GateState(
     val config: HotspotConfig = HotspotConfig(),
     val clients: List<ClientDevice> = emptyList(),
     val traffic: TrafficSnapshot = TrafficSnapshot(),
-    val quota: com.hotspotgate.app.hotspot.QuotaSnapshot? = null,
+    /** 最近几分钟的速率，时间升序。 */
+    val rateHistory: List<RateSample> = emptyList(),
     /** 每张 SIM 卡的状态：信号、制式、用量、配额。 */
     val sims: List<com.hotspotgate.app.sim.SimCard> = emptyList(),
+    val access: LanAccess = LanAccess(),
     val webServerRunning: Boolean = false,
     val webServerError: String? = null,
-)
+) {
+    /** 固定域名入口。热点没开或者规则还没就绪时为 null——给出一个打不开的地址比不给更糟。 */
+    val domainWebUrl: String?
+        get() = if (status.enabled && access.active) "http://${access.domain}:${config.webPort}" else null
+
+    /** 后台的首选入口：域名就绪就用域名，否则退回 IP。 */
+    val preferredWebUrl: String?
+        get() = domainWebUrl ?: status.webUrl(config.webPort)
+
+    /** 当前的数据卡（给热点供网的那张）。 */
+    val dataSim: com.hotspotgate.app.sim.SimCard?
+        get() = sims.firstOrNull { it.isDefaultData } ?: sims.firstOrNull()
+}

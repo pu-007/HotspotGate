@@ -5,6 +5,8 @@ import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.data.QuotaPeriod
 import com.hotspotgate.app.data.db.GateDatabase
 import com.hotspotgate.app.data.db.SimUsage
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.Calendar
 
 /**
@@ -30,13 +32,24 @@ class SimManager(context: Context) {
     /**
      * 采集一轮。
      *
+     * @param forceRead 刚改完数据开关、制式之类的操作后传 true，立刻重读卡片信息，
+     *                  不然界面要等下一个读卡周期才看得到变化
      * @return 本轮因超限而被断网的卡，用于发通知
      */
-    suspend fun refresh(): List<SimCard> {
+    suspend fun refresh(forceRead: Boolean = false): List<SimCard> =
+        refreshMutex.withLock { refreshLocked(forceRead) }
+
+    /**
+     * 采样循环和「改完立刻回读」可能同时进来。流量增量是拿两次读数相减算的，
+     * 两个协程交错着读，同一段流量就会被记两遍，所以整轮串行。
+     */
+    private val refreshMutex = Mutex()
+
+    private suspend fun refreshLocked(forceRead: Boolean): List<SimCard> {
         val now = System.currentTimeMillis()
 
         // 卡信息（运营商、信号、制式）读得比流量稀疏一些
-        if (now - lastReadAt >= READ_INTERVAL_MS || lastSnapshots.isEmpty()) {
+        if (forceRead || now - lastReadAt >= READ_INTERVAL_MS || lastSnapshots.isEmpty()) {
             val snapshots = runCatching { SimReader.read() }.getOrElse {
                 Logx.w("读取 SIM 状态失败", it)
                 emptyList()
@@ -218,6 +231,7 @@ class SimManager(context: Context) {
             signalDbm = snapshot.signalDbm,
             isDefaultData = snapshot.isDefaultData,
             dataEnabled = snapshot.dataEnabled,
+            inService = snapshot.inService,
             preference = snapshot.preference,
             radioDegraded = snapshot.radioDegraded,
             radioSummary = snapshot.radioSummary,
@@ -227,6 +241,8 @@ class SimManager(context: Context) {
             breached = breached,
             periodStartAt = periodStartAt,
             periodEndAt = periodEndFor(period, periodStartAt),
+            period = period,
+            resetDay = resetDay,
         )
     }
 
@@ -267,7 +283,8 @@ class SimManager(context: Context) {
     }
 
     private companion object {
-        const val READ_INTERVAL_MS = 5_000L
+        /** 读卡信息要跑两次 dumpsys，信号格数又不需要秒级刷新，十秒一次足够。 */
+        const val READ_INTERVAL_MS = 10_000L
         const val ROLLING_MS = 30L * 24 * 60 * 60_000
     }
 }

@@ -82,11 +82,17 @@ interface DeviceProfileDao {
     @Query("UPDATE device_profiles SET detectedName = NULL WHERE detectedName = :name AND mac != :mac")
     suspend fun releaseNameFromOthers(name: String, mac: String)
 
-    @Query("UPDATE device_profiles SET lastIp = :ip, lastSeenAt = :now WHERE mac = :mac")
-    suspend fun touch(mac: String, ip: String, now: Long)
+    @Query("UPDATE device_profiles SET lastIp = :ip, lastSeenAt = :now, sessionStartAt = :sessionStart WHERE mac = :mac")
+    suspend fun touch(mac: String, ip: String, now: Long, sessionStart: Long)
 
     @Query("UPDATE device_profiles SET totalRxBytes = totalRxBytes + :rx, totalTxBytes = totalTxBytes + :tx WHERE mac = :mac")
     suspend fun addUsage(mac: String, rx: Long, tx: Long)
+
+    @Query("DELETE FROM device_profiles WHERE mac = :mac")
+    suspend fun delete(mac: String)
+
+    @Query("UPDATE device_profiles SET totalRxBytes = :rx, totalTxBytes = :tx WHERE mac = :mac")
+    suspend fun setTotals(mac: String, rx: Long, tx: Long)
 }
 
 @Dao
@@ -114,40 +120,52 @@ interface TrafficDao {
         tx: Long,
     ): Int
 
+    /**
+     * 热点总量，按 [bucketMs] 重新分桶。
+     *
+     * **不按粒度过滤**：三层数据之间不重叠（细的卷进粗的之后就删了），
+     * 而一段时间的数据往往横跨几层——比如「最近 24 小时」，最后一小时还在秒级层没卷上去。
+     * 只查某一层的话，图的最右边那段永远是空的。
+     *
+     * [offsetMs] 是本地时区偏移，让桶边界落在本地的整点上（东八区的 6 小时桶从 0/6/12/18 点开始，
+     * 而不是 UTC 的 8/14/20/2 点）。
+     */
     @Query(
         """
-        SELECT bucketStart, SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
+        SELECT ((bucketStart + :offsetMs) / :bucketMs) * :bucketMs - :offsetMs AS bucketStart,
+               SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
         FROM traffic_samples
-        WHERE granularity = :granularity AND bucketStart >= :since
-          AND (:mac IS NULL OR mac = :mac)
-        GROUP BY bucketStart
+        WHERE bucketStart >= :since AND mac IS NULL
+        GROUP BY (bucketStart + :offsetMs) / :bucketMs
         ORDER BY bucketStart ASC
         """
     )
-    suspend fun series(granularity: Int, since: Long, mac: String?): List<TrafficPoint>
+    suspend fun totalBuckets(since: Long, bucketMs: Long, offsetMs: Long): List<TrafficPoint>
 
-    /** 总量序列（mac 为 null 的那些行）。 */
+    /** 单台设备，口径同 [totalBuckets]。 */
     @Query(
         """
-        SELECT bucketStart, SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
+        SELECT ((bucketStart + :offsetMs) / :bucketMs) * :bucketMs - :offsetMs AS bucketStart,
+               SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
         FROM traffic_samples
-        WHERE granularity = :granularity AND bucketStart >= :since AND mac IS NULL
-        GROUP BY bucketStart
+        WHERE bucketStart >= :since AND mac = :mac
+        GROUP BY (bucketStart + :offsetMs) / :bucketMs
         ORDER BY bucketStart ASC
         """
     )
-    suspend fun totalSeries(granularity: Int, since: Long): List<TrafficPoint>
+    suspend fun deviceBuckets(mac: String, since: Long, bucketMs: Long, offsetMs: Long): List<TrafficPoint>
 
+    /** 各设备在某时刻以来的用量，跨所有粒度层求和。 */
     @Query(
         """
         SELECT mac AS mac, SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
         FROM traffic_samples
-        WHERE granularity = :granularity AND bucketStart >= :since AND mac IS NOT NULL
+        WHERE bucketStart >= :since AND mac IS NOT NULL
         GROUP BY mac
         ORDER BY (SUM(rxBytes) + SUM(txBytes)) DESC
         """
     )
-    suspend fun usageByDevice(granularity: Int, since: Long): List<DeviceUsage>
+    suspend fun usageSince(since: Long): List<DeviceUsage>
 
     /** 把细粒度数据卷进粗粒度桶里。 */
     @Query(
@@ -170,21 +188,56 @@ interface TrafficDao {
     @Query("DELETE FROM traffic_samples WHERE granularity = :granularity AND bucketStart < :before")
     suspend fun prune(granularity: Int, before: Long)
 
+    /**
+     * 某个时刻以来的热点总量。
+     *
+     * 只看秒级和分钟级两层：下卷时细粒度数据卷进粗一级后就删掉了，两层之间不重叠；
+     * 而「今天」不会超过 24 小时，碰不到小时级那一层。
+     */
+    @Query(
+        """
+        SELECT :since AS bucketStart,
+               COALESCE(SUM(rxBytes), 0) AS rxBytes, COALESCE(SUM(txBytes), 0) AS txBytes
+        FROM traffic_samples
+        WHERE mac IS NULL AND granularity IN (0, 1) AND bucketStart >= :since
+        """
+    )
+    suspend fun totalSince(since: Long): TrafficPoint
+
+    @Query("DELETE FROM traffic_samples WHERE mac = :mac")
+    suspend fun deleteDevice(mac: String)
+
+    /** 每台设备在时序库里的总量，修历史数据时用来算差额。 */
+    @Query(
+        """
+        SELECT mac AS mac, SUM(rxBytes) AS rxBytes, SUM(txBytes) AS txBytes
+        FROM traffic_samples WHERE mac IS NOT NULL GROUP BY mac
+        """
+    )
+    suspend fun deviceTotals(): List<DeviceUsage>
+
+    /**
+     * 把每个设备桶压到不超过同一时刻的热点总量。
+     *
+     * 一台设备在某个时间段用掉的，不可能比整个热点在那段时间转发的还多；
+     * 超出的部分都是旧版分设备统计算重了的（见 HotspotManager.computeDeltas 的说明）。
+     */
+    @Query(
+        """
+        UPDATE traffic_samples SET
+            rxBytes = MIN(rxBytes, COALESCE((SELECT SUM(t.rxBytes) FROM traffic_samples t
+                WHERE t.mac IS NULL AND t.granularity = traffic_samples.granularity
+                  AND t.bucketStart = traffic_samples.bucketStart), 0)),
+            txBytes = MIN(txBytes, COALESCE((SELECT SUM(t.txBytes) FROM traffic_samples t
+                WHERE t.mac IS NULL AND t.granularity = traffic_samples.granularity
+                  AND t.bucketStart = traffic_samples.bucketStart), 0))
+        WHERE mac IS NOT NULL
+        """
+    )
+    suspend fun clampDeviceSamplesToTotals()
+
     @Query("DELETE FROM traffic_samples")
     suspend fun clear()
-}
-
-@Dao
-interface QuotaDao {
-
-    @Query("SELECT * FROM quota_state WHERE id = ${QuotaState.SINGLETON_ID}")
-    suspend fun get(): QuotaState?
-
-    @Query("SELECT * FROM quota_state WHERE id = ${QuotaState.SINGLETON_ID}")
-    fun observe(): Flow<QuotaState?>
-
-    @Upsert
-    suspend fun upsert(state: QuotaState)
 }
 
 @Dao

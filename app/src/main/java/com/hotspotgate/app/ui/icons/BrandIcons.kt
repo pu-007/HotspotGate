@@ -55,7 +55,7 @@ object BrandIcons {
         DeviceKind.IPHONE, DeviceKind.IPAD, DeviceKind.MAC, DeviceKind.APPLE_OTHER -> Apple
         DeviceKind.ANDROID -> Android
         DeviceKind.WINDOWS -> Windows
-        DeviceKind.LINUX -> LucideIcons.MonitorSmartphone
+        DeviceKind.LINUX -> LucideIcons.Monitor
         DeviceKind.UNKNOWN -> LucideIcons.MonitorSmartphone
     }
 

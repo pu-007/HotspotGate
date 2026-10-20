@@ -21,7 +21,7 @@ object SelfProtection {
         }
 
         val pkg = context.packageName
-        val result = RootShell.exec(
+        val result = RootShell.slow.exec(
             buildString {
                 // 免除 Doze 限制，避免深度待机时轮询被冻结。
                 append("dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1; ")

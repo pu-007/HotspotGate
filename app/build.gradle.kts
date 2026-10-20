@@ -13,14 +13,18 @@ android {
         applicationId = "com.hotspotgate.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.2.0"
+        versionCode = 3
+        versionName = "2.0.0"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // Compose 在没优化过的包里慢得多：同一个首页，debug 包每次刷新会掉帧，release 包才是真实手感
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // 跟 debug 包用同一把钥匙：手上装着旧版 debug 包的，可以直接覆盖安装，配置和流量记录都在
+            signingConfig = signingConfigs.getByName("debug")
         }
         debug {
             isMinifyEnabled = false

@@ -106,7 +106,7 @@ object SimController {
         // 参数名写着 BITMASK，收的却既不是十进制也不是 `LTE|NR` 名字列表：
         // AOSP 里是 bitmaskString.matches("[01]+")，要的是**二进制字符串**。
         // -s 跟的是卡槽号（传错会得到 "N is not a valid SLOT_ID"），不是 subId。
-        val result = RootShell.exec(
+        val result = RootShell.slow.exec(
             "cmd phone set-allowed-network-types-for-users -s $slotIndex ${target.toString(2)} 2>&1",
             timeoutMs = 15_000,
         )
@@ -136,7 +136,7 @@ object SimController {
      * 取第一条等于永远读卡槽 0 的值，切第二张卡就会拿着别人的掩码去改。
      */
     private suspend fun readAllowedMask(subId: Int): Long? {
-        val result = RootShell.exec(
+        val result = RootShell.slow.exec(
             "dumpsys isub 2>/dev/null | grep -E 'SubscriptionInfoInternal: id=' | head -6"
         )
         return result.stdout.asSequence()

@@ -8,6 +8,7 @@ import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
+import com.hotspotgate.app.hotspot.HotspotController
 import com.hotspotgate.app.hotspot.HotspotManager
 import com.hotspotgate.app.web.WebServerController
 import kotlinx.coroutines.launch
@@ -80,7 +81,11 @@ class HotspotGateService : LifecycleService() {
             Logx.i("上次由用户主动关闭热点，跳过自动开启")
             return
         }
-        if (HotspotManager.state.value.status.enabled) return
+        // 得实际探一次网卡，不能看 state：服务刚起来时采样循环还没跑完第一轮，
+        // state 里的 enabled 是初始值 false。照那个判断，App 每次更新、服务每次被系统重建，
+        // 都会对一个开得好好的热点再执行一遍 start-softap，连着的设备平白掉线一次。
+        val hint = config.lastApInterface.takeIf { it.isNotBlank() }
+        if (HotspotController.readApAddress(hint) != null) return
 
         Logx.i("自动开启热点")
         HotspotManager.enableHotspot(markDesired = false)

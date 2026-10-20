@@ -13,12 +13,20 @@ class WebServerController(private val context: Context) {
 
     private var server: WebServer? = null
     private var boundHost: String? = null
+    private var boundPrefix: Int = 0
     private var boundPort: Int = 0
+
+    init {
+        StateJson.appVersion = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull().orEmpty()
+    }
 
     /** 根据最新状态决定启动、停止还是重新绑定。 */
     @Synchronized
     fun syncWith(state: GateState) {
         val host = state.status.gatewayIpv4
+        val prefix = state.status.prefixLength
         val port = state.config.webPort
 
         if (!state.status.enabled || host.isNullOrBlank()) {
@@ -27,21 +35,22 @@ class WebServerController(private val context: Context) {
         }
 
         // 网关 IP 或端口变了就得重新绑定。
-        if (server != null && (host != boundHost || port != boundPort)) {
+        if (server != null && (host != boundHost || prefix != boundPrefix || port != boundPort)) {
             Logx.i("Web 服务绑定变更：$boundHost:$boundPort -> $host:$port")
             stop()
         }
 
         if (server != null) return
-        start(host, port)
+        start(host, prefix, port)
     }
 
-    private fun start(host: String, port: Int) {
-        val instance = WebServer(context, host, port)
+    private fun start(host: String, prefix: Int, port: Int) {
+        val instance = WebServer(context, host, prefix, port)
         try {
             instance.start(SOCKET_READ_TIMEOUT_MS, true)
             server = instance
             boundHost = host
+            boundPrefix = prefix
             boundPort = port
             HotspotManager.updateWebServerState(running = true, error = null)
             Logx.i("Web 后台已启动: http://$host:$port")
@@ -75,6 +84,7 @@ class WebServerController(private val context: Context) {
         }
         server = null
         boundHost = null
+        boundPrefix = 0
         boundPort = 0
     }
 

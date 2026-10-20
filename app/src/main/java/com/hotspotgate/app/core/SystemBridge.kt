@@ -60,7 +60,7 @@ object SystemBridge {
             append(" 2>&1")
         }
 
-        val result = RootShell.exec(command, timeoutMs = timeoutMs)
+        val result = RootShell.slow.exec(command, timeoutMs = timeoutMs)
         // app_process 起不来时 stdout 是空的，得给个能看懂的说法
         val line = result.stdout.lastOrNull { it.isNotBlank() }?.trim()
             ?: return BridgeResult.Err("桥接进程没有任何输出（root 是否可用？）")

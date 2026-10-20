@@ -1,24 +1,31 @@
 package com.hotspotgate.app.web
 
 import android.content.Context
+import com.hotspotgate.app.core.Ipv4Network
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.QrCode
-import com.hotspotgate.app.data.db.Granularity
 import com.hotspotgate.app.data.Band
+import com.hotspotgate.app.data.QuotaPeriod
 import com.hotspotgate.app.data.SecurityType
+import com.hotspotgate.app.hotspot.ChartRange
+import com.hotspotgate.app.hotspot.HotspotActionResult
 import com.hotspotgate.app.hotspot.HotspotManager
+import com.hotspotgate.app.sim.NetworkPreference
+import com.hotspotgate.app.sim.SimActionResult
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.security.MessageDigest
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 局域网状态页。
+ * 局域网后台。
  *
  * 只绑定在热点网卡的 IP 上（[hostname]），因此不会监听移动数据或其它网络（需求 F-45）。
  * 前端是 web/ 子工程用 Vite 构建出来的产物，打包进 assets/web/。
@@ -26,15 +33,21 @@ import java.io.IOException
 class WebServer(
     private val context: Context,
     private val hostname: String,
+    prefixLength: Int,
     port: Int,
 ) : NanoHTTPD(hostname, port) {
 
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sse = SseStream(scope)
     private val sessions = SessionStore()
 
-    /** 热点网段前缀，用于拒绝来自其它网络的请求。 */
-    private val allowedPrefix: String = hostname.substringBeforeLast('.', "")
+    /** 热点网段，用于拒绝来自其它网络的请求。 */
+    private val network: Ipv4Network? = Ipv4Network.of(hostname, prefixLength)
+
+    /** 静态资源读一次就缓存：apk 里的东西进程活着就不会变，没必要每个请求都解压一遍。 */
+    private val assetCache = ConcurrentHashMap<String, StaticAsset>()
+
+    private class StaticAsset(val bytes: ByteArray?, val gzipped: ByteArray?)
 
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri.substringBefore('?')
@@ -46,6 +59,10 @@ class WebServer(
                 MIME_PLAINTEXT,
                 "HotspotGate 只接受来自本热点的访问",
             )
+        }
+
+        if (!isKnownHost(session)) {
+            return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "未知的 Host")
         }
 
         // 顺手用 User-Agent 认一下设备类型——这是所有识别手段里最准的一种
@@ -67,11 +84,14 @@ class WebServer(
                 uri == "/api/qr.png" -> qrResponse()
                 uri == "/api/traffic/history" -> historyResponse(session)
                 uri == "/api/traffic/usage" -> usageResponse(session)
+                uri == "/api/devices" -> devicesResponse()
                 uri.startsWith("/api/devices/") -> handleDeviceAction(session, uri)
                 uri.startsWith("/api/sim/") -> handleSimAction(session, uri)
-                uri.startsWith("/api/quota/") -> handleQuotaAction(session, uri)
                 uri.startsWith("/api/hotspot/") -> handleHotspotAction(session, uri)
-                else -> serveStatic(uri)
+                uri == "/api/settings" -> handleSettings(session)
+                uri == "/api/access/domain" -> handleDomain(session)
+                uri.startsWith("/api/") -> jsonResponse(StateJson.error("未知接口"), Response.Status.NOT_FOUND)
+                else -> serveStatic(session, uri)
             }
         }.getOrElse { error ->
             Logx.e("Web 请求处理失败: $uri", error)
@@ -81,6 +101,19 @@ class WebServer(
                 "服务器内部错误",
             )
         }
+    }
+
+    /**
+     * NanoHTTPD 默认会把 text 和 json 响应动态 gzip。
+     *
+     * 两种情况要关掉：SSE 推送流——GZIPOutputStream 不做同步刷新，帧会被攒在压缩器里不发出去，
+     * 页面就会以为推送断了退回轮询；已经预压缩好的静态资源——再压一遍是白费电。
+     */
+    override fun useGzipWhenAccepted(r: Response): Boolean {
+        val mime = r.mimeType?.lowercase() ?: return false
+        if (mime.startsWith("text/event-stream")) return false
+        if (r.getHeader("Content-Encoding") != null) return false
+        return mime.contains("/json")
     }
 
     /**
@@ -104,8 +137,12 @@ class WebServer(
             ?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * 当前凭据。读内存里的状态而不是每个请求去碰一次 DataStore：
+     * 凭据改动都经过 HotspotManager.updateWebAuth，它会同步刷新状态里的配置。
+     */
     private fun currentCredentials(): WebCredentials {
-        val config = runBlocking { HotspotManager.currentConfig() }
+        val config = HotspotManager.snapshot().config
         return WebCredentials(
             enabled = config.webAuthEnabled,
             username = config.webAuthUsername,
@@ -183,10 +220,26 @@ class WebServer(
 
     /** 只放行同网段来源，双保险（绑定地址已经限制了一层）。 */
     private fun isAllowed(session: IHTTPSession): Boolean {
-        if (allowedPrefix.isEmpty()) return true
         val remote = session.remoteIpAddress ?: return false
         if (remote == "127.0.0.1" || remote == "::1") return true
-        return remote.substringBeforeLast('.', "") == allowedPrefix
+        val net = network ?: return true
+        return net.contains(remote.removePrefix("::ffff:"))
+    }
+
+    /**
+     * Host 头必须是网关 IP 或固定域名。
+     *
+     * 挡的是 DNS rebinding：恶意网页把自己的域名临时解析到网关 IP，
+     * 就能借着用户的浏览器读写后台。那种请求的 Host 是攻击者的域名，在这里就过不去。
+     * 没带 Host 的老式请求放行——rebinding 靠的正是浏览器自动带上的 Host。
+     */
+    private fun isKnownHost(session: IHTTPSession): Boolean {
+        val raw = session.headers["host"]?.trim()?.lowercase() ?: return true
+        val host = raw.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
+        if (host.isEmpty() || host == hostname) return true
+        if (host == "localhost" || host == "127.0.0.1") return true
+        val domain = HotspotManager.snapshot().access.domain
+        return host == domain || host.endsWith(".$domain")
     }
 
     private fun recordUserAgent(session: IHTTPSession) {
@@ -196,41 +249,33 @@ class WebServer(
         runCatching { HotspotManager.deviceRegistry.submitUserAgent(remote, userAgent) }
     }
 
-    /** 流量时间序列。`range` 支持 1h / 24h / 7d / 30d。 */
+    /** 流量时间序列。`range` 支持 1h / 6h / 24h / 7d / 30d。 */
     private fun historyResponse(session: IHTTPSession): Response {
-        val rangeMs = parseRange(session.parameters["range"]?.firstOrNull())
+        val range = ChartRange.fromKey(session.parameters["range"]?.firstOrNull())
         val mac = session.parameters["mac"]?.firstOrNull()?.takeIf { it.isNotBlank() }
-
-        val points = runBlocking { HotspotManager.trafficHistory.series(rangeMs, mac) }
-        val bucketMs = when {
-            rangeMs <= Granularity.RAW.retentionMs -> Granularity.RAW.bucketMs
-            rangeMs <= Granularity.MINUTE.retentionMs -> Granularity.MINUTE.bucketMs
-            else -> Granularity.HOUR.bucketMs
-        }
-        return jsonResponse(StateJson.encodeSeries(points, bucketMs))
+        val series = runBlocking { HotspotManager.trafficChart(range, mac) }
+        return jsonResponse(StateJson.encodeSeries(series))
     }
 
     /** 各设备用量排行。 */
     private fun usageResponse(session: IHTTPSession): Response {
-        val rangeMs = parseRange(session.parameters["range"]?.firstOrNull())
-        val (usage, names) = runBlocking {
-            val list = HotspotManager.trafficHistory.usageByDevice(rangeMs)
-            val profiles = HotspotManager.deviceProfiles()
-            list to profiles.mapValues { it.value.displayName }
+        val range = ChartRange.fromKey(session.parameters["range"]?.firstOrNull())
+        val (usage, profiles) = runBlocking {
+            HotspotManager.deviceUsage(range) to HotspotManager.deviceProfiles()
         }
-        return jsonResponse(StateJson.encodeUsage(usage, names))
+        return jsonResponse(StateJson.encodeUsage(usage, profiles))
     }
 
-    private fun parseRange(raw: String?): Long = when (raw) {
-        "1h" -> 60 * 60_000L
-        "6h" -> 6 * 60 * 60_000L
-        "24h" -> 24 * 60 * 60_000L
-        "7d" -> 7L * 24 * 60 * 60_000L
-        "30d" -> 30L * 24 * 60 * 60_000L
-        else -> 60 * 60_000L
+    /** 全部设备档案，含离线的。 */
+    private fun devicesResponse(): Response {
+        val profiles = runBlocking { HotspotManager.allDevices() }
+        val online = HotspotManager.snapshot().clients
+            .mapNotNull { client -> client.mac?.let { it to client.ip } }
+            .toMap()
+        return jsonResponse(StateJson.encodeDevices(profiles, online))
     }
 
-    /** 设备改名、打标签、分组。路径形如 `/api/devices/<mac>/rename`。 */
+    /** 设备改名、打标签、分组、遗忘。路径形如 `/api/devices/<mac>/rename`。 */
     private fun handleDeviceAction(session: IHTTPSession, uri: String): Response {
         if (session.method != Method.POST) {
             return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
@@ -271,6 +316,8 @@ class WebServer(
                 jsonResponse(StateJson.ok())
             }
 
+            "forget" -> actionResponse(runBlocking { HotspotManager.forgetDevice(mac) })
+
             else -> jsonResponse(StateJson.error("未知操作"), Response.Status.NOT_FOUND)
         }
     }
@@ -303,15 +350,12 @@ class WebServer(
         return when (action) {
             "data" -> requireConfirm() ?: run {
                 val enabled = body?.optBoolean("enabled", true) ?: true
-                val result = runBlocking { HotspotManager.setSimDataEnabled(subId, enabled) }
-                simResult(result)
+                simResult(runBlocking { HotspotManager.setSimDataEnabled(subId, enabled) })
             }
 
             "preference" -> requireConfirm() ?: run {
                 val name = body?.optStringOrNull("preference")
-                val preference = runCatching {
-                    com.hotspotgate.app.sim.NetworkPreference.valueOf(name.orEmpty())
-                }.getOrNull()
+                val preference = runCatching { NetworkPreference.valueOf(name.orEmpty()) }.getOrNull()
                     ?: return jsonResponse(StateJson.error("未知的网络偏好"), Response.Status.BAD_REQUEST)
 
                 val slot = HotspotManager.snapshot().sims
@@ -337,7 +381,7 @@ class WebServer(
                         enabled = if (body?.has("enabled") == true) body.optBoolean("enabled") else null,
                         limitBytes = if (body?.has("limitBytes") == true) body.optLong("limitBytes") else null,
                         period = body?.optStringOrNull("period")?.let { name ->
-                            runCatching { com.hotspotgate.app.data.QuotaPeriod.valueOf(name) }.getOrNull()
+                            runCatching { QuotaPeriod.valueOf(name) }.getOrNull()
                         },
                         resetDay = if (body?.has("resetDay") == true) body.optInt("resetDay") else null,
                     )
@@ -365,38 +409,19 @@ class WebServer(
         }
     }
 
-    private fun simResult(result: com.hotspotgate.app.sim.SimActionResult): Response =
+    private fun simResult(result: SimActionResult): Response =
         when (result) {
-            is com.hotspotgate.app.sim.SimActionResult.Success -> jsonResponse(StateJson.ok())
-            is com.hotspotgate.app.sim.SimActionResult.Failure ->
+            is SimActionResult.Success -> jsonResponse(StateJson.ok())
+            is SimActionResult.Failure ->
                 jsonResponse(StateJson.error(result.reason), Response.Status.INTERNAL_ERROR)
         }
 
-    /** 配额操作：重置用量、恢复移动数据。两者都会影响计费，所以都要求确认。 */
-    private fun handleQuotaAction(session: IHTTPSession, uri: String): Response {
-        if (session.method != Method.POST) {
-            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
+    private fun actionResponse(result: HotspotActionResult): Response =
+        when (result) {
+            is HotspotActionResult.Success -> jsonResponse(StateJson.ok())
+            is HotspotActionResult.Failure ->
+                jsonResponse(StateJson.error(result.reason), Response.Status.BAD_REQUEST)
         }
-        readJsonBody(session)
-        val confirmed = session.parameters["confirm"]?.firstOrNull() == "yes"
-        if (!confirmed) {
-            return jsonResponse(StateJson.error("该操作需要确认"), Response.Status.BAD_REQUEST)
-        }
-
-        return when (uri) {
-            "/api/quota/reset" -> {
-                scope.launch { HotspotManager.resetQuota() }
-                jsonResponse(StateJson.ok())
-            }
-
-            "/api/quota/restore" -> {
-                scope.launch { HotspotManager.restoreMobileData() }
-                jsonResponse(StateJson.ok())
-            }
-
-            else -> jsonResponse(StateJson.error("未知操作"), Response.Status.NOT_FOUND)
-        }
-    }
 
     /**
      * Web 端的热点操作。
@@ -434,10 +459,7 @@ class WebServer(
                     jsonResponse(StateJson.error("重启热点需要确认"), Response.Status.BAD_REQUEST)
                 } else {
                     // 异步执行：重启会掐掉当前这条 HTTP 连接，同步等只会等到超时
-                    scope.launch {
-                        val config = HotspotManager.currentConfig()
-                        HotspotManager.saveConfig(config, restartHotspot = true)
-                    }
+                    scope.launch { HotspotManager.restartHotspot() }
                     jsonResponse(StateJson.ok())
                 }
             }
@@ -488,11 +510,7 @@ class WebServer(
         }
 
         // 改了 SSID / 密码 / 频段 / 加密方式就必须重开热点，否则改动只躺在配置里不生效
-        val needsRestart = next.ssid != current.ssid ||
-            next.password != current.password ||
-            next.band != current.band ||
-            next.security != current.security
-        val restart = needsRestart && HotspotManager.snapshot().status.enabled
+        val restart = next.hotspotDiffers(current) && HotspotManager.snapshot().status.enabled
 
         if (restart && !confirmed) {
             return jsonResponse(
@@ -503,6 +521,54 @@ class WebServer(
 
         scope.launch { HotspotManager.saveConfig(next, restartHotspot = restart) }
         return jsonResponse(StateJson.ok())
+    }
+
+    /**
+     * 改运行设置（开机自启、保活、精确流量、刷新间隔）。只传要改的字段，即时生效。
+     *
+     * 热点参数和登录凭据不在这里：前者要走确认重启的流程，后者只能在手机上改——
+     * 不然拿到一个会话就能顺手把管理员锁在门外。
+     */
+    private fun handleSettings(session: IHTTPSession): Response {
+        if (session.method != Method.POST) {
+            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
+        }
+        val body = readJsonBody(session)
+            ?: return jsonResponse(StateJson.error("请求体不是合法 JSON"), Response.Status.BAD_REQUEST)
+
+        val interval = if (body.has("refreshIntervalMs")) {
+            body.optLong("refreshIntervalMs").takeIf { it in ALLOWED_INTERVALS }
+                ?: return jsonResponse(StateJson.error("刷新间隔只能是 1、2、3、5 或 10 秒"), Response.Status.BAD_REQUEST)
+        } else {
+            null
+        }
+
+        fun JSONObject.flag(key: String): Boolean? = if (has(key)) optBoolean(key) else null
+
+        val result = runBlocking {
+            HotspotManager.updateSettings {
+                it.copy(
+                    autoStartOnBoot = body.flag("autoStartOnBoot") ?: it.autoStartOnBoot,
+                    autoEnableHotspot = body.flag("autoEnableHotspot") ?: it.autoEnableHotspot,
+                    keepHotspotAlive = body.flag("keepHotspotAlive") ?: it.keepHotspotAlive,
+                    preciseClientTraffic = body.flag("preciseClientTraffic") ?: it.preciseClientTraffic,
+                    refreshIntervalMs = interval ?: it.refreshIntervalMs,
+                )
+            }
+        }
+        return actionResponse(result)
+    }
+
+    /** 开关固定域名、换域名。 */
+    private fun handleDomain(session: IHTTPSession): Response {
+        if (session.method != Method.POST) {
+            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
+        }
+        val body = readJsonBody(session)
+            ?: return jsonResponse(StateJson.error("请求体不是合法 JSON"), Response.Status.BAD_REQUEST)
+        val enabled = if (body.has("enabled")) body.optBoolean("enabled") else null
+        val domain = body.optStringOrNull("domain")
+        return actionResponse(runBlocking { HotspotManager.setLanDomain(enabled, domain) })
     }
 
     /**
@@ -571,20 +637,34 @@ class WebServer(
         ).apply { addHeader("Cache-Control", "no-store") }
     }
 
-    /** 从 assets/web/ 提供前端产物，找不到就回落到 index.html（前端是单页应用）。 */
-    private fun serveStatic(uri: String): Response {
+    /**
+     * 从 assets/web/ 提供前端产物，找不到就回落到 index.html（前端是单页应用）。
+     *
+     * 构建时给文本类资源都预压缩了一份 .gzip，浏览器支持就直接发那份——
+     * 后缀不用 .gz：AGP 合并 assets 时会把 x.gz 当成 x 的重复资源，直接打包失败。
+     * 主包压完只剩三分之一，热点下首屏能快不少。
+     */
+    private fun serveStatic(session: IHTTPSession, uri: String): Response {
         val relative = uri.trimStart('/').ifEmpty { "index.html" }
-        val candidates = listOf(relative, "index.html")
+        if (relative.contains("..")) {
+            return newFixedLengthResponse(Response.Status.FORBIDDEN, MIME_PLAINTEXT, "路径不合法")
+        }
 
-        for (path in candidates) {
-            val asset = runCatching { context.assets.open("$ASSET_ROOT/$path") }.getOrNull() ?: continue
-            val bytes = asset.use { it.readBytes() }
+        val acceptsGzip = session.headers["accept-encoding"]?.contains("gzip") == true
+        for (path in listOf(relative, "index.html")) {
+            val asset = loadAsset(path)
+            val bytes = asset.bytes ?: continue
+            val gz = asset.gzipped.takeIf { acceptsGzip }
+            val payload = gz ?: bytes
+
             val response = newFixedLengthResponse(
                 Response.Status.OK,
                 mimeOf(path),
-                ByteArrayInputStream(bytes),
-                bytes.size.toLong(),
+                ByteArrayInputStream(payload),
+                payload.size.toLong(),
             )
+            if (gz != null) response.addHeader("Content-Encoding", "gzip")
+            response.addHeader("Vary", "Accept-Encoding")
             // Vite 产物带内容哈希，可以长缓存；HTML 必须每次拉最新的。
             if (path == "index.html") {
                 response.addHeader("Cache-Control", "no-cache")
@@ -599,6 +679,13 @@ class WebServer(
             MIME_PLAINTEXT,
             "页面不存在。请先构建 web/ 前端（见 README）。",
         )
+    }
+
+    private fun loadAsset(path: String): StaticAsset = assetCache.getOrPut(path) {
+        fun read(name: String): ByteArray? =
+            runCatching { context.assets.open("$ASSET_ROOT/$name").use { it.readBytes() } }.getOrNull()
+        val bytes = read(path)
+        StaticAsset(bytes, if (bytes != null) read("$path.gzip") else null)
     }
 
     private fun jsonResponse(body: String, status: Response.Status = Response.Status.OK): Response =
@@ -618,6 +705,7 @@ class WebServer(
         "ico" -> "image/x-icon"
         "woff2" -> "font/woff2"
         "woff" -> "font/woff"
+        "webmanifest" -> "application/manifest+json"
         else -> "application/octet-stream"
     }
 
@@ -627,6 +715,7 @@ class WebServer(
         const val MAX_BODY_BYTES = 64 * 1024
         const val COOKIE_NAME = "hg_session"
         const val COOKIE_MAX_AGE = 7 * 24 * 3600
+        val ALLOWED_INTERVALS = setOf(1_000L, 2_000L, 3_000L, 5_000L, 10_000L)
     }
 }
 

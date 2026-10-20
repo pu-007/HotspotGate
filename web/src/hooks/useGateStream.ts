@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-import { fetchState, UnauthorizedError, type GateState } from '@/lib/api'
+import { fetchState, normalizeState, UnauthorizedError, type GateState } from '@/lib/api'
 
 interface StreamResult {
   state: GateState | null
@@ -50,6 +50,22 @@ export function useGateStream(
   const pausedRef = useRef(paused)
   pausedRef.current = paused
 
+  /*
+   * 推送间隔改了就重连一次 SSE。
+   * 服务端的推送间隔是在连接建立时定下的，不重连的话新的「刷新间隔」要等到下次断线才生效。
+   * 只认首个值之后的变化，首帧到达本身不触发重连。
+   */
+  const pushInterval = state?.settings.refreshIntervalMs ?? 0
+  const knownInterval = useRef(0)
+  const [generation, setGeneration] = useState(0)
+  useEffect(() => {
+    if (!pushInterval) return
+    if (knownInterval.current && knownInterval.current !== pushInterval) {
+      setGeneration((value) => value + 1)
+    }
+    knownInterval.current = pushInterval
+  }, [pushInterval])
+
   const refresh = useCallback(async (force = false) => {
     // 暂停只针对后台的定时刷新；保存后的主动回显必须放行
     if (pausedRef.current && !force) return
@@ -97,7 +113,7 @@ export function useGateStream(
         stopPolling()
         if (pausedRef.current) return
         try {
-          setState(JSON.parse(event.data) as GateState)
+          setState(normalizeState(JSON.parse(event.data)))
           setError(null)
         } catch {
           // 单帧解析失败不影响后续推送，跳过即可
@@ -129,7 +145,7 @@ export function useGateStream(
       stopPolling()
       if (watchdog.current !== null) window.clearInterval(watchdog.current)
     }
-  }, [refresh, enabled])
+  }, [refresh, enabled, generation])
 
   return { state, error, live, refresh }
 }

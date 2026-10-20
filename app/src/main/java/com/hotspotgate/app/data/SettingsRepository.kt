@@ -33,17 +33,67 @@ class SettingsRepository(private val context: Context) {
         val WEB_AUTH_SALT = stringPreferencesKey("web_auth_salt")
         val WEB_AUTH_HASH = stringPreferencesKey("web_auth_hash")
         val REFRESH_INTERVAL = longPreferencesKey("refresh_interval_ms")
+        val LAN_DOMAIN_ENABLED = booleanPreferencesKey("lan_domain_enabled")
+        val LAN_DOMAIN = stringPreferencesKey("lan_domain")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
         val LAST_AP_INTERFACE = stringPreferencesKey("last_ap_interface")
         val DESIRED_HOTSPOT_ON = booleanPreferencesKey("desired_hotspot_on")
-        val QUOTA_ENABLED = booleanPreferencesKey("quota_enabled")
-        val QUOTA_LIMIT = longPreferencesKey("quota_limit_bytes")
-        val QUOTA_PERIOD = stringPreferencesKey("quota_period")
-        val QUOTA_RESET_DAY = intPreferencesKey("quota_reset_day")
+        val CONFIG_VERSION = intPreferencesKey("config_version")
+
+        /** 旧版「全局流量上限」留下的键。功能已并入按卡上限，迁移时清掉。 */
+        val LEGACY_QUOTA = listOf(
+            booleanPreferencesKey("quota_enabled"),
+            longPreferencesKey("quota_limit_bytes"),
+            stringPreferencesKey("quota_period"),
+            intPreferencesKey("quota_reset_day"),
+        )
     }
 
     val configFlow: Flow<HotspotConfig> = context.dataStore.data.map { it.toConfig() }
 
-    suspend fun current(): HotspotConfig = ensurePassword(configFlow.first())
+    suspend fun current(): HotspotConfig {
+        migrateIfNeeded()
+        return ensurePassword(configFlow.first())
+    }
+
+    @Volatile
+    private var migrated = false
+
+    /**
+     * 「这件事只做一次」的标记：第一次调用返回 true 并记下来，之后都返回 false。
+     * 用在一次性的数据修复上，标记跟配置存在一起，卸载重装才会重来。
+     */
+    suspend fun claimOnce(name: String): Boolean {
+        val key = booleanPreferencesKey("once_$name")
+        var claimed = false
+        context.dataStore.edit { prefs ->
+            if (prefs[key] != true) {
+                prefs[key] = true
+                claimed = true
+            }
+        }
+        return claimed
+    }
+
+    /**
+     * 一次性的配置升级。
+     *
+     * v2：刷新间隔的默认值从 3 秒改成了 2 秒。还停在旧默认值上的说明用户压根没动过它，
+     * 顺手挪到新默认；手动选过别的档位的不碰。旧的全局流量上限一并清掉——
+     * 那个功能已经并进了按卡设置的上限，留着只会让人以为它还管用。
+     */
+    private suspend fun migrateIfNeeded() {
+        if (migrated) return
+        context.dataStore.edit { prefs ->
+            val version = prefs[Keys.CONFIG_VERSION] ?: 1
+            if (version < 2) {
+                if (prefs[Keys.REFRESH_INTERVAL] == 3_000L) prefs[Keys.REFRESH_INTERVAL] = 2_000L
+                Keys.LEGACY_QUOTA.forEach { prefs.remove(it) }
+                prefs[Keys.CONFIG_VERSION] = CURRENT_CONFIG_VERSION
+            }
+        }
+        migrated = true
+    }
 
     /**
      * 首次运行时给这台设备生成一个专属的随机密码。
@@ -83,12 +133,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.WEB_AUTH_SALT] = updated.webAuthSalt
             prefs[Keys.WEB_AUTH_HASH] = updated.webAuthHash
             prefs[Keys.REFRESH_INTERVAL] = updated.refreshIntervalMs
+            prefs[Keys.LAN_DOMAIN_ENABLED] = updated.lanDomainEnabled
+            prefs[Keys.LAN_DOMAIN] = updated.lanDomain
+            prefs[Keys.THEME_MODE] = updated.themeMode.name
             prefs[Keys.LAST_AP_INTERFACE] = updated.lastApInterface
             prefs[Keys.DESIRED_HOTSPOT_ON] = updated.desiredHotspotOn
-            prefs[Keys.QUOTA_ENABLED] = updated.quotaEnabled
-            prefs[Keys.QUOTA_LIMIT] = updated.quotaLimitBytes
-            prefs[Keys.QUOTA_PERIOD] = updated.quotaPeriod.name
-            prefs[Keys.QUOTA_RESET_DAY] = updated.quotaResetDay
         }
     }
 
@@ -97,12 +146,8 @@ class SettingsRepository(private val context: Context) {
         return HotspotConfig(
             ssid = this[Keys.SSID] ?: defaults.ssid,
             password = this[Keys.PASSWORD] ?: defaults.password,
-            security = this[Keys.SECURITY]?.let { name ->
-                runCatching { SecurityType.valueOf(name) }.getOrNull()
-            } ?: defaults.security,
-            band = this[Keys.BAND]?.let { name ->
-                runCatching { Band.valueOf(name) }.getOrNull()
-            } ?: defaults.band,
+            security = enumOrNull<SecurityType>(this[Keys.SECURITY]) ?: defaults.security,
+            band = enumOrNull<Band>(this[Keys.BAND]) ?: defaults.band,
             autoStartOnBoot = this[Keys.AUTO_START_ON_BOOT] ?: defaults.autoStartOnBoot,
             autoEnableHotspot = this[Keys.AUTO_ENABLE_HOTSPOT] ?: defaults.autoEnableHotspot,
             keepHotspotAlive = this[Keys.KEEP_ALIVE] ?: defaults.keepHotspotAlive,
@@ -113,14 +158,18 @@ class SettingsRepository(private val context: Context) {
             webAuthSalt = this[Keys.WEB_AUTH_SALT] ?: defaults.webAuthSalt,
             webAuthHash = this[Keys.WEB_AUTH_HASH] ?: defaults.webAuthHash,
             refreshIntervalMs = this[Keys.REFRESH_INTERVAL] ?: defaults.refreshIntervalMs,
+            lanDomainEnabled = this[Keys.LAN_DOMAIN_ENABLED] ?: defaults.lanDomainEnabled,
+            lanDomain = this[Keys.LAN_DOMAIN] ?: defaults.lanDomain,
+            themeMode = enumOrNull<ThemeMode>(this[Keys.THEME_MODE]) ?: defaults.themeMode,
             lastApInterface = this[Keys.LAST_AP_INTERFACE] ?: defaults.lastApInterface,
             desiredHotspotOn = this[Keys.DESIRED_HOTSPOT_ON] ?: defaults.desiredHotspotOn,
-            quotaEnabled = this[Keys.QUOTA_ENABLED] ?: defaults.quotaEnabled,
-            quotaLimitBytes = this[Keys.QUOTA_LIMIT] ?: defaults.quotaLimitBytes,
-            quotaPeriod = this[Keys.QUOTA_PERIOD]?.let { name ->
-                runCatching { QuotaPeriod.valueOf(name) }.getOrNull()
-            } ?: defaults.quotaPeriod,
-            quotaResetDay = this[Keys.QUOTA_RESET_DAY] ?: defaults.quotaResetDay,
         )
+    }
+
+    private inline fun <reified T : Enum<T>> enumOrNull(name: String?): T? =
+        name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() }
+
+    private companion object {
+        const val CURRENT_CONFIG_VERSION = 2
     }
 }

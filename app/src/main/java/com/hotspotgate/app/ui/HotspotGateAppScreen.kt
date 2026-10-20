@@ -1,300 +1,347 @@
 package com.hotspotgate.app.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hotspotgate.app.data.HotspotConfig
-import com.hotspotgate.app.ui.components.HgAlertDialog
+import com.hotspotgate.app.ui.components.HgConfirmDialog
 import com.hotspotgate.app.ui.components.HgNavBar
-import com.hotspotgate.app.ui.components.HgNavItem
-import com.hotspotgate.app.ui.components.HgStatusDot
-import com.hotspotgate.app.ui.components.HgTone
+import com.hotspotgate.app.ui.components.NavItem
+import com.hotspotgate.app.ui.components.StickyOrder
+import com.hotspotgate.app.ui.components.ToastHost
 import com.hotspotgate.app.ui.icons.LucideIcons
+import com.hotspotgate.app.ui.screens.DeviceFilter
+import com.hotspotgate.app.ui.screens.DeviceSheet
 import com.hotspotgate.app.ui.screens.DevicesScreen
+import com.hotspotgate.app.ui.screens.OverviewActions
 import com.hotspotgate.app.ui.screens.OverviewScreen
+import com.hotspotgate.app.ui.screens.SettingsActions
+import com.hotspotgate.app.ui.screens.SettingsPage
 import com.hotspotgate.app.ui.screens.SettingsScreen
-import com.hotspotgate.app.ui.theme.HgRadius
+import com.hotspotgate.app.ui.screens.ShareScreen
+import com.hotspotgate.app.ui.screens.SimActions
+import com.hotspotgate.app.ui.screens.SimQuotaSheet
+import com.hotspotgate.app.ui.screens.SimScreen
+import com.hotspotgate.app.ui.screens.SimUsageSheet
 import com.hotspotgate.app.ui.theme.HgTheme
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-private val NAV_ITEMS = listOf(
-    HgNavItem("概览", LucideIcons.Wifi),
-    HgNavItem("设备", LucideIcons.MonitorSmartphone),
-    HgNavItem("SIM", LucideIcons.Signal),
-    HgNavItem("设置", LucideIcons.Settings),
-)
+private const val TAB_OVERVIEW = 0
+private const val TAB_DEVICES = 1
+private const val TAB_SIM = 2
+private const val TAB_SETTINGS = 3
+
+private enum class HotspotConfirm { Disable, Restart }
 
 @Composable
 fun HotspotGateAppScreen(
     versionName: String,
-    onCopyConnectionInfo: (HotspotConfig, String?) -> Unit,
+    onCopy: (label: String, value: String) -> Unit,
     onShareQr: (HotspotConfig) -> Unit,
     viewModel: MainViewModel = viewModel(),
 ) {
+    val c = HgTheme.colors
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val draft by viewModel.draft.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val busySims by viewModel.busySims.collectAsStateWithLifecycle()
+    val saving by viewModel.saving.collectAsStateWithLifecycle()
+    val chart by viewModel.chart.collectAsStateWithLifecycle()
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var confirmDisable by remember { mutableStateOf(false) }
-    var editingDevice by remember { mutableStateOf<com.hotspotgate.app.data.ClientDevice?>(null) }
-    var quotaSim by remember { mutableStateOf<com.hotspotgate.app.sim.SimCard?>(null) }
-    var usageSim by remember { mutableStateOf<com.hotspotgate.app.sim.SimCard?>(null) }
-    val colors = HgTheme.colors
+    // 在线设备的顺序全 App 共用一份：首页头像、首页列表、设备页对得上，切页回来也不重排
+    val onlineOrder = remember { StickyOrder() }
+    val onlineClients = remember(state.clients) { onlineOrder.sort(state.clients, { it.id }, { it.totalRate }) }
 
-    Box(modifier = Modifier.fillMaxSize().background(colors.background)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopBar(
-                title = NAV_ITEMS[selectedTab].label,
-                enabled = state.status.enabled,
-                busy = state.status.busy,
-                modifier = Modifier.statusBarsPadding(),
-            )
+    var tab by rememberSaveable { mutableIntStateOf(TAB_OVERVIEW) }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.Main) }
+    var deviceFilter by rememberSaveable { mutableStateOf(DeviceFilter.Online) }
+    var shareOpen by rememberSaveable { mutableStateOf(false) }
+    var openDevice by rememberSaveable { mutableStateOf<String?>(null) }
+    var quotaSim by rememberSaveable { mutableStateOf<Int?>(null) }
+    var usageSim by rememberSaveable { mutableStateOf<Int?>(null) }
+    var confirm by remember { mutableStateOf<HotspotConfirm?>(null) }
 
-            Box(modifier = Modifier.weight(1f)) {
-                when (selectedTab) {
-                    0 -> OverviewScreen(
-                        state = state,
-                        onEnable = viewModel::enableHotspot,
-                        onRequestDisable = { confirmDisable = true },
-                        onRetryRoot = viewModel::retryRoot,
-                        onDismissError = viewModel::clearError,
-                        onCopyConnectionInfo = {
-                            onCopyConnectionInfo(
-                                state.config,
-                                state.status.webUrl(state.config.webPort),
-                            )
-                        },
-                        onShareQr = { onShareQr(state.config) },
-                    )
+    // 每个页签各记各的滚动位置，切走再切回来还在原处
+    val listStates = listOf(
+        rememberLazyListState(),
+        rememberLazyListState(),
+        rememberLazyListState(),
+        rememberLazyListState(),
+    )
+    val scope = rememberCoroutineScope()
 
-                    1 -> DevicesScreen(state = state, onEditDevice = { editingDevice = it })
+    BackHandler(enabled = shareOpen || (tab == TAB_SETTINGS && settingsPage != SettingsPage.Main) || tab != TAB_OVERVIEW) {
+        when {
+            shareOpen -> shareOpen = false
+            tab == TAB_SETTINGS && settingsPage != SettingsPage.Main -> settingsPage = SettingsPage.Main
+            else -> tab = TAB_OVERVIEW
+        }
+    }
 
-                    2 -> com.hotspotgate.app.ui.screens.SimScreen(
-                        state = state,
-                        busy = busySims,
-                        onToggleData = { viewModel.toggleSimData(it.subId, !it.dataEnabled) },
-                        onTogglePreference = { sim ->
-                            val next =
-                                if (sim.preference == com.hotspotgate.app.sim.NetworkPreference.PREFER_5G) {
-                                    com.hotspotgate.app.sim.NetworkPreference.LTE_ONLY
-                                } else {
-                                    com.hotspotgate.app.sim.NetworkPreference.PREFER_5G
-                                }
-                            viewModel.toggleSimPreference(sim.subId, sim.slotIndex, next)
-                        },
-                        // 重新下发当前偏好即可——基准取的是出厂默认，缺的制式顺带就补回来了
-                        onRepairRadio = { sim ->
-                            viewModel.repairSimRadio(sim.subId, sim.slotIndex, sim.preference)
-                        },
-                        onSetDefaultData = { viewModel.setDefaultDataSim(it.subId) },
-                        onEditQuota = { quotaSim = it },
-                        onEditUsage = { usageSim = it },
-                        onRestoreData = { viewModel.restoreSimData(it.subId) },
-                    )
+    val copy: (String, String) -> Unit = { label, value ->
+        onCopy(label, value)
+        // Android 13 起系统复制时自己会弹提示，再弹一个就重复了
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+            viewModel.post("已复制$label", isError = false)
+        }
+    }
 
-                    3 -> draft?.let { current ->
-                        SettingsScreen(
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val pagePadding = PaddingValues(start = 16.dp, end = 16.dp, top = statusTop + 8.dp, bottom = 28.dp)
+
+    val navItems = listOf(
+        NavItem("概览", LucideIcons.Gauge),
+        NavItem("设备", LucideIcons.MonitorSmartphone, badge = state.clients.size.takeIf { it > 0 }?.toString()),
+        NavItem("SIM", LucideIcons.CardSim),
+        NavItem("设置", LucideIcons.Gear),
+    )
+
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = {
+                        (fadeIn(tween(240, delayMillis = 40)) + slideInVertically(tween(340)) { it / 40 }) togetherWith
+                            fadeOut(tween(120))
+                    },
+                    label = "tab",
+                ) { page ->
+                    when (page) {
+                        TAB_OVERVIEW -> OverviewScreen(
                             state = state,
-                            draft = current,
+                            clients = onlineClients,
+                            chart = chart,
+                            listState = listStates[TAB_OVERVIEW],
+                            contentPadding = pagePadding,
+                            actions = OverviewActions(
+                                onEnable = viewModel::enableHotspot,
+                                onRequestDisable = { confirm = HotspotConfirm.Disable },
+                                onRequestRestart = { confirm = HotspotConfirm.Restart },
+                                onRetryRoot = viewModel::retryRoot,
+                                onDismissError = viewModel::clearError,
+                                onOpenShare = { shareOpen = true },
+                                onCopyAddress = { address -> copy("后台地址", "http://$address") },
+                                onOpenDevices = {
+                                    deviceFilter = DeviceFilter.Online
+                                    tab = TAB_DEVICES
+                                },
+                                onOpenDevice = { client -> openDevice = client.mac },
+                                onOpenSim = { tab = TAB_SIM },
+                                onOpenAccessSettings = {
+                                    settingsPage = SettingsPage.Main
+                                    tab = TAB_SETTINGS
+                                },
+                                onSelectRange = viewModel::selectChartRange,
+                            ),
+                        )
+
+                        TAB_DEVICES -> {
+                            val allDevices by viewModel.allDevices.collectAsStateWithLifecycle()
+                            DevicesScreen(
+                                state = state,
+                                online = onlineClients,
+                                allDevices = allDevices,
+                                filter = deviceFilter,
+                                onFilterChange = { deviceFilter = it },
+                                listState = listStates[TAB_DEVICES],
+                                contentPadding = pagePadding,
+                                onOpenDevice = { openDevice = it },
+                                onOpenShare = { shareOpen = true },
+                            )
+                        }
+
+                        TAB_SIM -> SimScreen(
+                            state = state,
+                            busy = busySims,
+                            listState = listStates[TAB_SIM],
+                            contentPadding = pagePadding,
+                            actions = SimActions(
+                                onSetData = { sim, enabled -> viewModel.toggleSimData(sim.subId, enabled) },
+                                onSetPreference = { sim, pref -> viewModel.setSimPreference(sim.subId, sim.slotIndex, pref) },
+                                onRepair = { sim -> viewModel.repairSimRadio(sim.subId, sim.slotIndex, sim.preference) },
+                                onSetDefault = { sim -> viewModel.setDefaultDataSim(sim.subId) },
+                                onRestore = { sim -> viewModel.restoreSimData(sim.subId) },
+                                onEditQuota = { sim -> quotaSim = sim.subId },
+                                onEditUsage = { sim -> usageSim = sim.subId },
+                            ),
+                        )
+
+                        else -> SettingsScreen(
+                            state = state,
+                            page = settingsPage,
+                            onNavigate = { settingsPage = it },
                             versionName = versionName,
-                            onDraftChange = viewModel::updateDraft,
-                            onSave = viewModel::saveDraft,
-                            onResetDraft = viewModel::resetDraft,
-                            onResetQuota = viewModel::resetQuota,
-                            onRestoreMobileData = viewModel::restoreMobileData,
-                            onSaveWebAuth = viewModel::saveWebAuth,
+                            saving = saving,
+                            listState = listStates[TAB_SETTINGS],
+                            contentPadding = pagePadding,
+                            actions = SettingsActions(
+                                onSaveHotspot = { config, restart, onDone -> viewModel.saveHotspot(config, restart, onDone) },
+                                onUpdate = { success, transform -> viewModel.updateSettings(success, transform) },
+                                onSetDomain = { enabled, domain, onDone -> viewModel.setLanDomain(enabled, domain, onDone) },
+                                onSaveWebAuth = { enabled, name, password, onDone -> viewModel.saveWebAuth(enabled, name, password, onDone) },
+                                onCopy = copy,
+                                onRetryRoot = viewModel::retryRoot,
+                            ),
                         )
                     }
                 }
             }
-
             HgNavBar(
-                items = NAV_ITEMS,
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier.navigationBarsPadding(),
+                items = navItems,
+                selected = tab,
+                onSelect = { index ->
+                    if (index == tab) {
+                        // 再点一次当前页签：回到顶部；设置的二级页则退回一级
+                        if (index == TAB_SETTINGS && settingsPage != SettingsPage.Main) {
+                            settingsPage = SettingsPage.Main
+                        } else {
+                            scope.launch { listStates[index].animateScrollToItem(0) }
+                        }
+                    } else {
+                        tab = index
+                    }
+                },
             )
         }
 
-        Toast(
+        // 状态栏底下垫一层页面底色：内容是铺满全屏的，往上滚时不该从时间和信号图标底下穿过去。
+        // 下沿再拖一小段渐变，滚上去的内容是慢慢隐没，而不是被一刀切掉
+        Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().height(statusTop).background(c.bg))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(14.dp)
+                    .background(Brush.verticalGradient(listOf(c.bg, c.bg.copy(alpha = 0f))))
+            )
+        }
+
+        ToastHost(
             message = message,
             onDismiss = viewModel::consumeMessage,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 74.dp, start = 16.dp, end = 16.dp),
+                .padding(bottom = 80.dp, start = 20.dp, end = 20.dp),
+        )
+
+        AnimatedVisibility(
+            visible = shareOpen,
+            enter = fadeIn(tween(220)) + slideInVertically(tween(360)) { it / 8 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(260)) { it / 8 },
+        ) {
+            ShareScreen(
+                state = state,
+                onClose = { shareOpen = false },
+                onShareQr = onShareQr,
+                onCopy = copy,
+            )
+        }
+    }
+
+    openDevice?.let { mac ->
+        DeviceSheet(
+            mac = mac,
+            state = state,
+            loadProfile = viewModel::loadProfile,
+            loadGroups = viewModel::deviceGroups,
+            loadChart = { viewModel.deviceChart(it) },
+            onSave = { nickname, tags, group -> viewModel.saveDeviceProfile(mac, nickname, tags, group) },
+            onForget = { viewModel.forgetDevice(mac) },
+            onCopy = copy,
+            onDismiss = { openDevice = null },
         )
     }
 
-    usageSim?.let { sim ->
-        com.hotspotgate.app.ui.components.HgSimUsageDialog(
-            sim = sim,
-            onDismiss = { usageSim = null },
-            onSave = { bytes -> viewModel.setSimUsage(sim.subId, bytes) },
-        )
+    quotaSim?.let { subId ->
+        val sim = state.sims.firstOrNull { it.subId == subId }
+        if (sim == null) {
+            quotaSim = null
+        } else {
+            SimQuotaSheet(
+                sim = sim,
+                onSave = { enabled, limit, period, day -> viewModel.saveSimQuota(subId, enabled, limit, period, day) },
+                onDismiss = { quotaSim = null },
+            )
+        }
     }
 
-    quotaSim?.let { sim ->
-        com.hotspotgate.app.ui.components.HgSimQuotaDialog(
-            sim = sim,
-            onDismiss = { quotaSim = null },
-            onSave = { enabled, limit, period, resetDay ->
-                viewModel.saveSimQuota(sim.subId, enabled, limit, period, resetDay)
+    usageSim?.let { subId ->
+        val sim = state.sims.firstOrNull { it.subId == subId }
+        if (sim == null) {
+            usageSim = null
+        } else {
+            SimUsageSheet(
+                sim = sim,
+                onSave = { bytes -> viewModel.setSimUsage(subId, bytes) },
+                onDismiss = { usageSim = null },
+            )
+        }
+    }
+
+    when (confirm) {
+        HotspotConfirm.Disable -> HgConfirmDialog(
+            title = "关闭热点？",
+            message = buildString {
+                val count = state.clients.size
+                append(if (count > 0) "连着的 $count 台设备会断开，" else "")
+                append("后台也会打不开。要重新开，得回到这台手机上操作。")
             },
-        )
-    }
-
-    editingDevice?.let { device ->
-        com.hotspotgate.app.ui.components.HgDeviceEditDialog(
-            client = device,
-            onDismiss = { editingDevice = null },
-            onSave = { nickname, tags, group ->
-                device.mac?.let { viewModel.saveDeviceProfile(it, nickname, tags, group) }
-            },
-        )
-    }
-
-    // 关闭热点是破坏性操作，必须先确认（需求 F-14）
-    if (confirmDisable) {
-        HgAlertDialog(
-            title = "确定关闭热点？",
-            message = "关闭热点将断开所有已连接设备，Web 后台也将不可访问。",
             confirmText = "关闭热点",
             destructive = true,
-            confirmLoading = state.status.busy,
+            icon = LucideIcons.Power,
             onConfirm = {
-                confirmDisable = false
+                confirm = null
                 viewModel.disableHotspot()
             },
-            onDismiss = { confirmDisable = false },
+            onDismiss = { confirm = null },
         )
-    }
-}
 
-@Composable
-private fun TopBar(
-    title: String,
-    enabled: Boolean,
-    busy: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val colors = HgTheme.colors
+        HotspotConfirm.Restart -> HgConfirmDialog(
+            title = "重启热点？",
+            message = "热点会关掉再开，设备断开十来秒后自动重连。配置不变。",
+            confirmText = "重启",
+            icon = LucideIcons.RotateCw,
+            onConfirm = {
+                confirm = null
+                viewModel.restartHotspot()
+            },
+            onDismiss = { confirm = null },
+        )
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-            Text(text = title, style = HgTheme.typography.title, color = colors.foreground)
-            Text(
-                text = "HotspotGate · 热点门",
-                style = HgTheme.typography.caption,
-                color = colors.mutedForeground,
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .clip(HgRadius.pill)
-                .background(colors.card)
-                .border(1.dp, colors.border, HgRadius.pill)
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HgStatusDot(
-                tone = when {
-                    busy -> HgTone.Warning
-                    enabled -> HgTone.Success
-                    else -> HgTone.Neutral
-                }
-            )
-            Text(
-                text = when {
-                    busy -> "切换中"
-                    enabled -> "运行中"
-                    else -> "已关闭"
-                },
-                style = HgTheme.typography.caption,
-                color = colors.foreground,
-            )
-        }
-    }
-}
-
-/** 底部浮出的轻量提示，替代 Material 的 Snackbar。 */
-@Composable
-private fun Toast(
-    message: UiMessage?,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = HgTheme.colors
-
-    LaunchedEffect(message?.id) {
-        if (message != null) {
-            delay(2600)
-            onDismiss()
-        }
-    }
-
-    AnimatedVisibility(
-        visible = message != null,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
-        modifier = modifier,
-    ) {
-        val current = message ?: return@AnimatedVisibility
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(HgRadius.xl)
-                .background(colors.card)
-                .border(1.dp, colors.border, HgRadius.xl)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
-            HgStatusDot(tone = if (current.isError) HgTone.Danger else HgTone.Success)
-            Text(
-                text = current.text,
-                style = HgTheme.typography.small,
-                color = colors.foreground,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        null -> Unit
     }
 }

@@ -1,5 +1,6 @@
 package com.hotspotgate.app.hotspot
 
+import com.hotspotgate.app.core.Ipv4Network
 import com.hotspotgate.app.core.RootShell
 import com.hotspotgate.app.data.ClientDevice
 
@@ -34,14 +35,20 @@ class ClientTracker {
      *
      * @param iface AP 网卡名
      * @param gatewayIp 网关自身 IP，需要从结果里排除
+     * @param prefixLength 热点网段的前缀长度，网段外的地址一律不认
      */
-    suspend fun scan(iface: String, gatewayIp: String): List<ClientDevice> {
+    suspend fun scan(iface: String, gatewayIp: String, prefixLength: Int): List<ClientDevice> {
         val now = System.currentTimeMillis()
         val neighbors = readNeighbors(iface) + readArpTable(iface)
+        val network = Ipv4Network.of(gatewayIp, prefixLength)
 
         val merged = LinkedHashMap<String, Neighbor>()
         for (entry in neighbors) {
             if (entry.ip == gatewayIp) continue
+            // 只认热点网段里的地址。Windows 拿 DHCP 的同时会给自己配一个 169.254 的链路本地地址，
+            // 邻居表里同一个 MAC 就挂着两个 IP；两轮各挑中一个的话，按 IP 计的流量会在
+            // 「大累计值」和「接近 0」之间来回跳，跳回去那一下就被当成了一大笔新增流量
+            if (network != null && !network.contains(entry.ip)) continue
             if (entry.mac == null || entry.mac == "00:00:00:00:00:00") continue
             val existing = merged[entry.mac]
             // 同一 MAC 出现多条时，优先保留可达的那条。

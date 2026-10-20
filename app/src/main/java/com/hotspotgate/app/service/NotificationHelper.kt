@@ -6,7 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import androidx.core.app.NotificationCompat
 import com.hotspotgate.app.MainActivity
 import com.hotspotgate.app.R
@@ -48,8 +47,9 @@ object NotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("HotspotGate 运行中")
+            .setContentTitle(titleText(state))
             .setContentText(summaryText(state))
+            .setColor(BRAND_COLOR)
             .setContentIntent(openApp)
             .setOngoing(true)
             .setShowWhen(false)
@@ -72,28 +72,45 @@ object NotificationHelper {
         return builder.build()
     }
 
-    /** 通知正文，形如 `热点已开 · 3 台设备 · http://192.168.43.1:8080`。 */
+    private fun titleText(state: GateState): String {
+        val status = state.status
+        return when {
+            !status.rootAvailable -> "HotspotGate 需要 root 权限"
+            status.busy -> "正在切换热点…"
+            status.enabled -> "${state.config.ssid} · ${status.clientCount} 台设备在线"
+            else -> "热点已关闭"
+        }
+    }
+
+    /**
+     * 通知正文，形如 `后台 gate.lan:8080`。
+     *
+     * 只放后台地址这一件事：设备数已经在标题里，网速这种一直在变的读数放进来，
+     * 通知就得两秒更新一次，白白耗电，还会在通知栏里不停闪。
+     */
     private fun summaryText(state: GateState): String {
         val status = state.status
-        if (!status.rootAvailable) return "未获得 root 权限 · 点击查看处理办法"
-        if (status.busy) return "正在切换热点状态…"
+        if (!status.rootAvailable) return "点开查看处理办法"
+        if (status.busy) return "稍等几秒"
         if (!status.enabled) {
-            return status.error?.let { "热点未开启 · $it".take(80) } ?: "热点未开启 · 点击打开应用"
+            return status.error?.let { it.take(80) } ?: "点按开启，或打开 App 查看"
         }
-
-        return buildString {
-            append("热点已开")
-            append(" · ")
-            append("${status.clientCount} 台设备")
-            status.webUrl(state.config.webPort)?.let {
-                append(" · ")
-                append(it)
-            }
-        }
+        val url = state.preferredWebUrl?.removePrefix("http://") ?: return "后台正在启动"
+        return "后台 $url"
     }
+
+    /** 上一次发出去的内容。没变就不重发，免得每轮采样都去敲一次 NotificationManager。 */
+    @Volatile
+    private var lastPosted: String? = null
 
     fun notify(context: Context, state: GateState) {
+        val signature = "${titleText(state)}|${summaryText(state)}|${state.status.enabled}"
+        if (signature == lastPosted) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         runCatching { manager.notify(NOTIFICATION_ID, build(context, state)) }
+            .onSuccess { lastPosted = signature }
     }
+
+    /** 通知图标的强调色，和 App 的品牌深青一致。 */
+    private const val BRAND_COLOR = 0xFF0B3D4A.toInt()
 }

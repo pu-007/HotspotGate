@@ -111,7 +111,7 @@ object RadioProfile {
     }
 
     private suspend fun readModes(): List<Int> {
-        val result = RootShell.exec("getprop ro.telephony.default_network 2>/dev/null")
+        val result = RootShell.slow.exec("getprop ro.telephony.default_network 2>/dev/null")
         val raw = result.firstLine().orEmpty()
         val modes = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
         if (modes.isEmpty()) {

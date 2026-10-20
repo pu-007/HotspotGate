@@ -13,11 +13,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.QrCode
 import com.hotspotgate.app.data.HotspotConfig
+import com.hotspotgate.app.data.ThemeMode
+import com.hotspotgate.app.hotspot.HotspotManager
 import com.hotspotgate.app.service.HotspotGateService
 import com.hotspotgate.app.ui.HotspotGateAppScreen
 import com.hotspotgate.app.ui.theme.HotspotGateTheme
@@ -33,20 +37,22 @@ class MainActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        // 界面是近白底，状态栏/导航栏图标必须走深色，否则在浅色背景上根本看不见。
-        val barStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+        // 系统栏透明、内容铺满；图标深浅由主题按当前配色去设（见 HotspotGateTheme）
+        val barStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+        super.onCreate(savedInstanceState)
 
         requestNotificationPermissionIfNeeded()
         // 界面打开即确保常驻服务在跑，服务被杀后从图标进来也能恢复。
         HotspotGateService.start(this)
 
         setContent {
-            HotspotGateTheme {
+            // 外观直接订阅配置：服务还没起来时也读得到，打开 App 不会先闪一下默认配色
+            val config by HotspotManager.configFlow.collectAsStateWithLifecycle(initialValue = null)
+            HotspotGateTheme(mode = config?.themeMode ?: ThemeMode.SYSTEM) {
                 HotspotGateAppScreen(
                     versionName = versionName(),
-                    onCopyConnectionInfo = ::copyConnectionInfo,
+                    onCopy = ::copyText,
                     onShareQr = ::shareQrCode,
                 )
             }
@@ -64,21 +70,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 复制文本形式的连接信息（需求 F-23）。 */
-    private fun copyConnectionInfo(config: HotspotConfig, webUrl: String?) {
-        val text = buildString {
-            appendLine("Wi-Fi：${config.ssid}")
-            if (config.security.needsPassword) {
-                appendLine("密码：${config.password}")
-            } else {
-                appendLine("密码：无需密码")
-            }
-            appendLine("加密：${config.security.label}")
-            if (webUrl != null) append("后台：$webUrl")
-        }.trim()
-
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText("HotspotGate", text))
+    private fun copyText(label: String, value: String) {
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     }
 
     /** 把二维码存成临时文件并走系统分享（需求 F-23）。 */
@@ -101,6 +95,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun versionName(): String = runCatching {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
-    }.getOrDefault("1.0")
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "—"
+    }.getOrDefault("—")
 }

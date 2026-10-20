@@ -1,20 +1,30 @@
 package com.hotspotgate.app.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,175 +36,361 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.hotspotgate.app.core.QrCode
+import com.hotspotgate.app.core.bytesMeasure
 import com.hotspotgate.app.core.formatBytes
-import com.hotspotgate.app.core.formatDuration
+import com.hotspotgate.app.core.formatLimit
+import com.hotspotgate.app.core.formatDurationCompact
 import com.hotspotgate.app.core.formatRate
+import com.hotspotgate.app.core.greeting
+import com.hotspotgate.app.core.rateMeasure
+import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.GateState
-import com.hotspotgate.app.data.HotspotStatus
-import com.hotspotgate.app.ui.components.HgAlert
-import com.hotspotgate.app.ui.components.HgBadge
+import com.hotspotgate.app.hotspot.ChartRange
+import com.hotspotgate.app.ui.ChartUiState
+import com.hotspotgate.app.ui.components.AreaChart
+import com.hotspotgate.app.ui.components.AvatarStack
+import com.hotspotgate.app.ui.components.Banner
+import com.hotspotgate.app.ui.components.CardHeader
+import com.hotspotgate.app.ui.components.EmptyState
 import com.hotspotgate.app.ui.components.HgButton
 import com.hotspotgate.app.ui.components.HgButtonSize
-import com.hotspotgate.app.ui.components.HgButtonVariant
+import com.hotspotgate.app.ui.components.HgButtonStyle
 import com.hotspotgate.app.ui.components.HgCard
-import com.hotspotgate.app.ui.components.HgCardHeader
-import com.hotspotgate.app.ui.components.HgInfoRow
-import com.hotspotgate.app.ui.components.HgMetric
-import com.hotspotgate.app.ui.components.HgSeparator
-import com.hotspotgate.app.ui.components.HgStatusPill
-import com.hotspotgate.app.ui.components.HgTone
+import com.hotspotgate.app.ui.components.HgIconButton
+import com.hotspotgate.app.ui.components.HgIconButtonStyle
+import com.hotspotgate.app.ui.components.HgSegmented
+import com.hotspotgate.app.ui.components.LiveWave
+import com.hotspotgate.app.ui.components.ProgressBar
+import com.hotspotgate.app.ui.components.RollingNumber
+import com.hotspotgate.app.ui.components.SlidingRows
+import com.hotspotgate.app.ui.components.PulseDot
+import com.hotspotgate.app.ui.components.Spinner
+import com.hotspotgate.app.ui.components.Tone
+import com.hotspotgate.app.ui.components.entrance
+import com.hotspotgate.app.ui.components.pressable
+import com.hotspotgate.app.ui.components.rememberEntranceClock
 import com.hotspotgate.app.ui.icons.LucideIcons
-import com.hotspotgate.app.ui.theme.HgRadius
+import com.hotspotgate.app.ui.theme.HgShapes
+import com.hotspotgate.app.ui.theme.HgSpace
 import com.hotspotgate.app.ui.theme.HgTheme
 import kotlinx.coroutines.delay
+
+/** 概览页上所有能点的东西。 */
+class OverviewActions(
+    val onEnable: () -> Unit,
+    val onRequestDisable: () -> Unit,
+    val onRequestRestart: () -> Unit,
+    val onRetryRoot: () -> Unit,
+    val onDismissError: () -> Unit,
+    val onOpenShare: () -> Unit,
+    val onCopyAddress: (String) -> Unit,
+    val onOpenDevices: () -> Unit,
+    val onOpenDevice: (ClientDevice) -> Unit,
+    val onOpenSim: () -> Unit,
+    val onOpenAccessSettings: () -> Unit,
+    val onSelectRange: (ChartRange) -> Unit,
+)
 
 @Composable
 fun OverviewScreen(
     state: GateState,
-    onEnable: () -> Unit,
-    onRequestDisable: () -> Unit,
-    onRetryRoot: () -> Unit,
-    onDismissError: () -> Unit,
-    onCopyConnectionInfo: () -> Unit,
-    onShareQr: () -> Unit,
-    modifier: Modifier = Modifier,
+    /** 在线设备，已经按粘滞规则排好。 */
+    clients: List<ClientDevice>,
+    chart: ChartUiState,
+    listState: LazyListState,
+    contentPadding: PaddingValues,
+    actions: OverviewActions,
 ) {
     val status = state.status
-    val config = state.config
+    val clock = rememberEntranceClock()
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        state = listState,
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(HgSpace.cardGap),
     ) {
-        if (!status.rootAvailable) {
-            item {
-                HgAlert(
-                    title = "没有 root 权限",
-                    message = "HotspotGate 需要 root 才能开关系统热点。请在 Magisk 中授权本应用后重试。",
-                    tone = HgTone.Warning,
-                    actionText = "重试",
-                    onAction = onRetryRoot,
-                )
-            }
+        item(key = "header") {
+            PageHeader(
+                title = "HotspotGate",
+                eyebrow = greeting(),
+                modifier = Modifier.entrance(clock, 0),
+                trailing = {
+                    HgIconButton(
+                        icon = LucideIcons.QrCode,
+                        contentDescription = "扫码连接",
+                        onClick = actions.onOpenShare,
+                        size = 44.dp,
+                    )
+                },
+            )
         }
 
-        // 没有 root 时，任何操作失败都是同一个原因，上面那条提示已经说清楚了，
-        // 这里再报一次只会变成两条内容重复的横幅。
-        if (status.rootAvailable) {
+        if (!status.rootAvailable) {
+            item(key = "root") {
+                Banner(
+                    title = "没有 root 权限",
+                    message = "开关热点、统计设备都要 root。打开 Magisk → 超级用户，把 HotspotGate 的开关打开。",
+                    tone = Tone.Warning,
+                    actionText = "重新检测",
+                    onAction = actions.onRetryRoot,
+                    modifier = Modifier.entrance(clock, 1),
+                )
+            }
+        } else {
             status.error?.let { error ->
-                item {
-                    HgAlert(
+                item(key = "error") {
+                    Banner(
                         title = "热点出了点问题",
                         message = error,
-                        tone = HgTone.Danger,
+                        tone = Tone.Danger,
                         actionText = "知道了",
-                        onAction = onDismissError,
+                        onAction = actions.onDismissError,
                     )
                 }
             }
         }
 
         state.webServerError?.let { error ->
-            item {
-                HgAlert(
-                    title = "Web 后台未启动",
-                    message = error,
-                    tone = HgTone.Warning,
+            item(key = "web-error") {
+                Banner(title = "后台没能启动", message = error, tone = Tone.Warning)
+            }
+        }
+
+        if (status.enabled && state.access.enabled && !state.access.active && state.access.error != null) {
+            item(key = "domain") {
+                Banner(
+                    title = "${state.access.domain} 暂时打不开",
+                    message = "${state.access.error}。后台仍可以用 IP 访问。",
+                    tone = Tone.Info,
+                    actionText = "查看设置",
+                    onAction = actions.onOpenAccessSettings,
                 )
             }
         }
 
-        item { HotspotSwitchCard(state, onEnable, onRequestDisable) }
-
-        if (status.enabled) {
-            item { QrCard(state, onCopyConnectionInfo, onShareQr) }
-            item { NetworkCard(state) }
+        item(key = "hero") {
+            HeroCard(state, clients, actions, Modifier.entrance(clock, 1))
         }
 
-        item { TrafficCard(state) }
-
-        if (!status.enabled) {
-            item {
-                Text(
-                    text = "热点关闭时，扫码入网与 Web 后台都不可用。",
-                    style = HgTheme.typography.caption,
-                    color = HgTheme.colors.mutedForeground,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                )
+        item(key = "tiles") {
+            // 两张卡一样高：右边那张多一根进度条，不拉齐的话底边会错开
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).entrance(clock, 2),
+                horizontalArrangement = Arrangement.spacedBy(HgSpace.cardGap),
+            ) {
+                TodayTile(state, Modifier.weight(1f).fillMaxHeight())
+                DataSimTile(state, actions.onOpenSim, Modifier.weight(1f).fillMaxHeight())
             }
         }
 
-        // 让底部留白，滚到底时不会贴着导航栏
-        item { Box(Modifier.size(4.dp)) }
+        item(key = "trend") {
+            TrendCard(chart, actions.onSelectRange, Modifier.entrance(clock, 3))
+        }
+
+        item(key = "devices") {
+            OnlineDevicesCard(state, clients, actions, Modifier.entrance(clock, 4))
+        }
+    }
+}
+
+// —— 英雄卡 ——
+
+@Composable
+private fun HeroCard(state: GateState, clients: List<ClientDevice>, actions: OverviewActions, modifier: Modifier = Modifier) {
+    val c = HgTheme.colors
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = if (c.isDark) 0.dp else 22.dp,
+                shape = HgShapes.hero,
+                ambientColor = c.brand,
+                spotColor = c.brand,
+            )
+            .clip(HgShapes.hero)
+            .background(c.brand)
+            .drawBehind {
+                // 右上角一团薄荷色的光，左下角一层更淡的白，深色块才不显得死板
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(c.glow.copy(alpha = 0.26f), Color.Transparent),
+                        center = Offset(size.width * 0.95f, -size.height * 0.05f),
+                        radius = size.width * 0.85f,
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        colors = listOf(Color.White.copy(alpha = 0.07f), Color.Transparent),
+                        center = Offset(0f, size.height),
+                        radius = size.width * 0.7f,
+                    )
+                )
+            },
+    ) {
+        AnimatedContent(
+            targetState = state.status.enabled,
+            transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(180)) },
+            label = "hero-state",
+        ) { enabled ->
+            if (enabled) HeroRunning(state, clients, actions) else HeroStopped(state, actions)
+        }
     }
 }
 
 @Composable
-private fun HotspotSwitchCard(
-    state: GateState,
-    onEnable: () -> Unit,
-    onRequestDisable: () -> Unit,
-) {
+private fun HeroRunning(state: GateState, clients: List<ClientDevice>, actions: OverviewActions) {
+    val c = HgTheme.colors
     val status = state.status
-    val colors = HgTheme.colors
+    val traffic = state.traffic
+    var menuOpen by remember { mutableStateOf(false) }
+    val uptime = rememberTicking(status.uptimeMs, periodMs = 15_000L) { status.uptimeMs }
 
-    HgCard {
+    Column(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 18.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(
+            if (status.busy) {
+                Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) { Spinner(c.onBrand, size = 13.dp) }
+            } else {
+                PulseDot(color = c.live, size = 8.dp)
+            }
+            Text(
+                text = if (status.busy) "正在切换" else "运行中",
+                style = HgTheme.type.captionStrong,
+                color = c.onBrand,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+            Text(
+                text = buildString {
+                    append(" · ").append(state.config.band.label)
+                    if (uptime > 60_000) append(" · 已运行 ").append(formatDurationCompact(uptime))
+                },
+                style = HgTheme.type.caption,
+                color = c.onBrand2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = state.config.ssid,
-                    style = HgTheme.typography.title,
-                    color = colors.foreground,
+            )
+            Box {
+                HgIconButton(
+                    icon = LucideIcons.Ellipsis,
+                    contentDescription = "更多操作",
+                    onClick = { menuOpen = true },
+                    style = HgIconButtonStyle.OnBrand,
+                    size = 34.dp,
+                    iconSize = 18.dp,
                 )
-                HgStatusPill(
-                    text = when {
-                        status.busy -> "正在切换…"
-                        status.enabled -> "运行中 · ${status.clientCount} 台设备"
-                        else -> "已关闭"
+                HeroMenu(
+                    expanded = menuOpen,
+                    onDismiss = { menuOpen = false },
+                    onRestart = {
+                        menuOpen = false
+                        actions.onRequestRestart()
                     },
-                    tone = when {
-                        status.busy -> HgTone.Warning
-                        status.enabled -> HgTone.Success
-                        else -> HgTone.Neutral
+                    onDisable = {
+                        menuOpen = false
+                        actions.onRequestDisable()
                     },
                 )
             }
         }
 
         Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.padding(start = 20.dp, end = 20.dp, top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (status.enabled) {
-                HgButton(
-                    text = "关闭热点",
-                    onClick = onRequestDisable,
-                    variant = HgButtonVariant.Outline,
-                    enabled = !status.busy,
-                    modifier = Modifier.weight(1f),
-                    fillMaxWidth = true,
+            Text(
+                state.config.ssid,
+                style = HgTheme.type.h3,
+                color = c.onBrand,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (state.config.security.needsPassword) {
+                Icon(LucideIcons.Lock, contentDescription = "已加密", tint = c.onBrand2, modifier = Modifier.size(13.dp))
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 6.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            val down = rateMeasure(traffic.rxRate)
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.Bottom) {
+                RollingNumber(
+                    text = down.value,
+                    value = traffic.rxRate.toDouble(),
+                    style = HgTheme.type.display,
+                    color = c.onBrand,
                 )
-            } else {
-                HgButton(
-                    text = "开启热点",
-                    onClick = onEnable,
-                    enabled = status.rootAvailable && !status.busy,
-                    loading = status.busy,
-                    modifier = Modifier.weight(1f),
-                    fillMaxWidth = true,
+                Column(Modifier.padding(start = 6.dp, bottom = 6.dp)) {
+                    // 单位换档（KB/s ↔ MB/s）不常发生，淡入淡出就够了，别跟着数字一起滚
+                    AnimatedContent(
+                        targetState = down.unit,
+                        transitionSpec = { fadeIn(tween(320)) togetherWith fadeOut(tween(160)) },
+                        label = "rate-unit",
+                    ) { unit ->
+                        Text(unit, style = HgTheme.type.calloutStrong, color = c.onBrand2)
+                    }
+                    Text("下行", style = HgTheme.type.micro, color = c.onBrand2.copy(alpha = 0.75f))
+                }
+            }
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(LucideIcons.ArrowUp, contentDescription = null, tint = c.onBrand2, modifier = Modifier.size(13.dp))
+                    RollingNumber(
+                        text = formatRate(traffic.txRate),
+                        value = traffic.txRate.toDouble(),
+                        style = HgTheme.type.calloutStrong.copy(fontFeatureSettings = "tnum"),
+                        color = c.onBrand,
+                    )
+                }
+                Text("上行", style = HgTheme.type.micro, color = c.onBrand2.copy(alpha = 0.75f))
+            }
+        }
+
+        LiveWave(
+            samples = state.rateHistory,
+            lineColor = c.glow,
+            secondaryColor = Color.White.copy(alpha = 0.28f),
+            modifier = Modifier.fillMaxWidth().height(72.dp).padding(top = 8.dp),
+        )
+
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 18.dp, top = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val address = (state.domainWebUrl ?: state.status.webUrl(state.config.webPort))?.removePrefix("http://")
+            if (address != null) {
+                AddressChip(text = address, onClick = { actions.onCopyAddress(address) })
+            }
+            Box(Modifier.weight(1f, fill = true))
+            Row(
+                modifier = Modifier.pressable(onClick = actions.onOpenDevices),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (clients.isNotEmpty()) {
+                    AvatarStack(
+                        kinds = clients.map { it.kind },
+                        ring = c.brand,
+                        size = 26.dp,
+                    )
+                }
+                Text(
+                    text = if (clients.isEmpty()) "暂无设备" else "${clients.size} 台",
+                    style = HgTheme.type.captionStrong,
+                    color = c.onBrand,
+                    modifier = Modifier.padding(start = if (clients.isEmpty()) 0.dp else 7.dp),
                 )
             }
         }
@@ -202,248 +398,281 @@ private fun HotspotSwitchCard(
 }
 
 @Composable
-private fun QrCard(
-    state: GateState,
-    onCopyConnectionInfo: () -> Unit,
-    onShareQr: () -> Unit,
-) {
-    val config = state.config
-    var passwordRevealed by remember { mutableStateOf(false) }
-    val colors = HgTheme.colors
-
-    // 二维码只在 SSID/密码/加密方式变化时重算
-    val payload = remember(config.ssid, config.password, config.security) {
-        config.toWifiQrPayload()
-    }
-    val bitmap = remember(payload) { QrCode.bitmap(payload, 720) }
-
-    HgCard {
-        HgCardHeader(
-            title = "扫码连接",
-            description = "iPhone 相机或 Android 系统扫码即可加入",
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (bitmap != null) {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "连接 ${config.ssid} 的二维码",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth(0.78f)
-                        .aspectRatio(1f)
-                        .clip(HgRadius.xl)
-                        .background(colors.card)
-                        .border(1.dp, colors.border, HgRadius.xl)
-                        .padding(12.dp),
-                )
+private fun HeroStopped(state: GateState, actions: OverviewActions) {
+    val c = HgTheme.colors
+    val status = state.status
+    Column(Modifier.fillMaxWidth().padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (status.busy) {
+                Spinner(c.onBrand, size = 13.dp)
             } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.78f)
-                        .aspectRatio(1f)
-                        .clip(HgRadius.xl)
-                        .background(colors.muted),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = LucideIcons.QrCode,
-                        contentDescription = null,
-                        tint = colors.mutedForeground,
-                        modifier = Modifier.size(28.dp),
-                    )
-                }
+                Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(c.onBrand2.copy(alpha = 0.6f)))
+            }
+            Text(
+                if (status.busy) "正在开启" else "已关闭",
+                style = HgTheme.type.captionStrong,
+                color = c.onBrand2,
+            )
+        }
+        Text("热点没有开", style = HgTheme.type.h1, color = c.onBrand, modifier = Modifier.padding(top = 6.dp))
+        Text(
+            text = if (status.rootAvailable) "开启后，附近的设备扫一下二维码就能连上。" else "需要先给 HotspotGate 授予 root 权限。",
+            style = HgTheme.type.callout,
+            color = c.onBrand2,
+        )
+        HgButton(
+            text = "开启热点",
+            onClick = actions.onEnable,
+            style = HgButtonStyle.OnBrand,
+            size = HgButtonSize.Large,
+            icon = LucideIcons.Power,
+            loading = status.busy,
+            enabled = status.rootAvailable,
+            fill = true,
+            modifier = Modifier.padding(top = 14.dp),
+        )
+    }
+}
+
+@Composable
+private fun HeroMenu(expanded: Boolean, onDismiss: () -> Unit, onRestart: () -> Unit, onDisable: () -> Unit) {
+    val c = HgTheme.colors
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(16.dp),
+        containerColor = c.surface,
+        tonalElevation = 0.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, c.border),
+    ) {
+        DropdownMenuItem(
+            text = { Text("重启热点", style = HgTheme.type.body) },
+            onClick = onRestart,
+            leadingIcon = { Icon(LucideIcons.RotateCw, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            colors = MenuDefaults.itemColors(textColor = c.text, leadingIconColor = c.text2),
+        )
+        DropdownMenuItem(
+            text = { Text("关闭热点", style = HgTheme.type.body) },
+            onClick = onDisable,
+            leadingIcon = { Icon(LucideIcons.Power, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            colors = MenuDefaults.itemColors(textColor = c.dangerText, leadingIconColor = c.danger),
+        )
+    }
+}
+
+/** 后台地址的胶囊。点一下就复制。 */
+@Composable
+private fun AddressChip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = HgTheme.colors
+    Row(
+        modifier = modifier
+            .pressable(onClick = onClick)
+            .clip(HgShapes.pill)
+            .background(Color.White.copy(alpha = 0.13f))
+            .padding(start = 10.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(LucideIcons.Globe, contentDescription = null, tint = c.glow, modifier = Modifier.size(14.dp))
+        Text(text, style = HgTheme.type.captionStrong, color = c.onBrand, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon(LucideIcons.Copy, contentDescription = "复制地址", tint = c.onBrand2, modifier = Modifier.size(12.dp))
+    }
+}
+
+/** 隔一段时间重新读一次某个会自己变的值（比如运行时长）。 */
+@Composable
+private fun rememberTicking(key: Any, periodMs: Long, read: () -> Long): Long {
+    var value by remember { mutableLongStateOf(read()) }
+    LaunchedEffect(key) {
+        while (true) {
+            value = read()
+            delay(periodMs)
+        }
+    }
+    return value
+}
+
+// —— 统计小卡 ——
+
+@Composable
+private fun StatTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    value: String,
+    numeric: Double,
+    unit: String,
+    modifier: Modifier = Modifier,
+    caption: String? = null,
+    progress: Float? = null,
+    progressColor: Color = HgTheme.colors.accent,
+    onClick: (() -> Unit)? = null,
+) {
+    val c = HgTheme.colors
+    HgCard(modifier = modifier, padding = PaddingValues(16.dp), onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(icon, contentDescription = null, tint = c.text3, modifier = Modifier.size(15.dp))
+            Text(label, style = HgTheme.type.captionStrong, color = c.text3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
+            RollingNumber(text = value, value = numeric, style = HgTheme.type.metric, color = c.text)
+            Text(unit, style = HgTheme.type.calloutStrong, color = c.text3, modifier = Modifier.padding(start = 3.dp, bottom = 2.dp))
+        }
+        if (progress != null) {
+            ProgressBar(progress = progress, color = progressColor, height = 5.dp, modifier = Modifier.padding(top = 10.dp))
+        }
+        if (caption != null) {
+            Text(
+                caption,
+                style = HgTheme.type.caption,
+                color = c.text3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = if (progress != null) 7.dp else 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TodayTile(state: GateState, modifier: Modifier = Modifier) {
+    val total = state.traffic.todayRx + state.traffic.todayTx
+    val measure = bytesMeasure(total)
+    StatTile(
+        icon = LucideIcons.Activity,
+        label = "今日流量",
+        value = measure.value,
+        numeric = total.toDouble(),
+        unit = measure.unit,
+        caption = "↓ ${formatBytes(state.traffic.todayRx)}  ↑ ${formatBytes(state.traffic.todayTx)}",
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun DataSimTile(state: GateState, onOpenSim: () -> Unit, modifier: Modifier = Modifier) {
+    val c = HgTheme.colors
+    val sim = state.dataSim
+    if (sim == null) {
+        val measure = bytesMeasure(state.traffic.totalRx + state.traffic.totalTx)
+        StatTile(
+            icon = LucideIcons.Wifi,
+            label = "本次热点",
+            value = measure.value,
+            numeric = (state.traffic.totalRx + state.traffic.totalTx).toDouble(),
+            unit = measure.unit,
+            caption = "热点开启以来",
+            modifier = modifier,
+        )
+        return
+    }
+    val measure = bytesMeasure(sim.consumedBytes)
+    val color = when {
+        sim.breached -> c.danger
+        sim.usedRatio >= 0.8f -> c.warning
+        else -> c.accent
+    }
+    StatTile(
+        icon = LucideIcons.CardSim,
+        label = "${sim.carrierName} · 本月",
+        value = measure.value,
+        numeric = sim.consumedBytes.toDouble(),
+        unit = measure.unit,
+        caption = if (sim.quotaEnabled) "上限 ${formatLimit(sim.limitBytes)} · 剩 ${formatBytes(sim.remainingBytes)}" else "没有设上限",
+        progress = if (sim.quotaEnabled) sim.usedRatio else null,
+        progressColor = color,
+        onClick = onOpenSim,
+        modifier = modifier,
+    )
+}
+
+// —— 趋势 ——
+
+private val TREND_RANGES = listOf(ChartRange.HOUR, ChartRange.DAY, ChartRange.WEEK)
+
+@Composable
+private fun TrendCard(chart: ChartUiState, onSelectRange: (ChartRange) -> Unit, modifier: Modifier = Modifier) {
+    val c = HgTheme.colors
+    val points = chart.series?.points.orEmpty()
+    val total = points.sumOf { it.rxBytes + it.txBytes }
+    HgCard(modifier = modifier) {
+        CardHeader(
+            title = "流量趋势",
+            subtitle = if (chart.series == null) "正在读取…" else "最近 ${chart.range.label} · 共 ${formatBytes(total)}",
+        )
+        HgSegmented(
+            options = TREND_RANGES,
+            selected = chart.range,
+            onSelect = onSelectRange,
+            label = { it.label },
+            height = 34.dp,
+            modifier = Modifier.padding(top = 14.dp, bottom = 16.dp),
+        )
+        Box {
+            AreaChart(
+                points = points,
+                xLabel = { chartAxisLabel(chart.range, it) },
+                tooltipTitle = { chartTooltipTitle(chart.range, it.bucketStart) },
+            )
+            if (chart.series != null && total == 0L) {
+                Text(
+                    "这段时间还没有流量",
+                    style = HgTheme.type.callout,
+                    color = c.text3,
+                    modifier = Modifier.align(Alignment.Center),
+                )
             }
         }
+    }
+}
 
-        Column(modifier = Modifier.padding(top = 14.dp)) {
-            HgInfoRow(label = "网络名称", value = config.ssid)
-            HgSeparator()
-            HgInfoRow(
-                label = "密码",
-                value = if (config.security.needsPassword) {
-                    if (passwordRevealed) config.password else "•".repeat(config.password.length.coerceAtMost(12))
-                } else {
-                    "无需密码"
-                },
-                mono = passwordRevealed,
-                trailing = if (config.security.needsPassword) {
+// —— 在线设备 ——
+
+@Composable
+private fun OnlineDevicesCard(state: GateState, clients: List<ClientDevice>, actions: OverviewActions, modifier: Modifier = Modifier) {
+    val c = HgTheme.colors
+    HgCard(modifier = modifier, padding = PaddingValues(top = 16.dp, bottom = 6.dp)) {
+        CardHeader(
+            title = "在线设备",
+            subtitle = if (clients.isEmpty()) null else "${clients.size} 台 · 按网速排序",
+            modifier = Modifier.padding(horizontal = 18.dp),
+            trailing = {
+                if (clients.isNotEmpty()) {
+                    Row(
+                        Modifier.pressable(onClick = actions.onOpenDevices).padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("全部", style = HgTheme.type.calloutStrong, color = c.accent)
+                        Icon(LucideIcons.ChevronRight, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+        )
+        if (clients.isEmpty()) {
+            EmptyState(
+                icon = if (state.status.enabled) LucideIcons.Wifi else LucideIcons.WifiOff,
+                title = if (state.status.enabled) "还没有设备连接" else "热点关着",
+                message = if (state.status.enabled) "让对方扫一下二维码就能加入" else "开启热点后，连进来的设备会出现在这里",
+                action = if (state.status.enabled) {
                     {
                         HgButton(
-                            text = if (passwordRevealed) "隐藏" else "显示",
-                            onClick = { passwordRevealed = !passwordRevealed },
-                            variant = HgButtonVariant.Ghost,
+                            text = "显示二维码",
+                            onClick = actions.onOpenShare,
+                            style = HgButtonStyle.Tonal,
                             size = HgButtonSize.Small,
+                            icon = LucideIcons.QrCode,
                         )
                     }
                 } else {
                     null
                 },
             )
-            HgSeparator()
-            HgInfoRow(label = "加密方式", value = config.security.label)
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            HgButton(
-                text = "复制信息",
-                onClick = onCopyConnectionInfo,
-                variant = HgButtonVariant.Outline,
-                size = HgButtonSize.Small,
-                modifier = Modifier.weight(1f),
-                fillMaxWidth = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = LucideIcons.Copy,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                },
-            )
-            HgButton(
-                text = "分享二维码",
-                onClick = onShareQr,
-                variant = HgButtonVariant.Outline,
-                size = HgButtonSize.Small,
-                modifier = Modifier.weight(1f),
-                fillMaxWidth = true,
-                leadingIcon = {
-                    Icon(
-                        imageVector = LucideIcons.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun NetworkCard(state: GateState) {
-    val status = state.status
-    val webUrl = status.webUrl(state.config.webPort)
-
-    HgCard {
-        HgCardHeader(
-            title = "局域网入口",
-            description = "连上热点的设备可以在浏览器里打开",
-            trailing = {
-                HgBadge(
-                    text = if (state.webServerRunning) "在线" else "未启动",
-                    tone = if (state.webServerRunning) HgTone.Success else HgTone.Warning,
-                )
-            },
-        )
-
-        Column(modifier = Modifier.padding(top = 12.dp)) {
-            HgInfoRow(label = "网关地址", value = status.gatewayIpv4 ?: "—", mono = true)
-            HgSeparator()
-            HgInfoRow(label = "Web 后台", value = webUrl ?: "—", mono = true)
-            HgSeparator()
-            HgInfoRow(label = "AP 网卡", value = status.interfaceName ?: "—", mono = true)
-        }
-    }
-}
-
-/**
- * 概览的核心读数卡：流量消耗、设备数、实时网速、运行时长。
- *
- * 累计流量合并成一个总数——普通用户脑子里没有上下行的概念，拆成两栏只会让人多做一次加法。
- * 但**实时网速要分开**：下载多快、上传占了多少带宽，这两件事人是分得清也真的关心的。
- *
- * 四项排成 2×2 而不是挤在一行：手机上一行塞四个读数，每个都只剩下不到一指宽。
- */
-@Composable
-private fun TrafficCard(state: GateState) {
-    val traffic = state.traffic
-    val colors = HgTheme.colors
-    val uptime = rememberUptime(state.status)
-
-    HgCard {
-        HgCardHeader(title = "本次热点", description = "流量自热点开启起累计")
-
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HgMetric(
-                    label = "流量消耗",
-                    value = formatBytes(traffic.totalRx + traffic.totalTx),
-                    modifier = Modifier.weight(1f),
-                )
-                HgMetric(
-                    label = "连接设备",
-                    value = "${state.status.clientCount}",
-                    unit = "台",
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Text(
-                        text = "实时网速",
-                        style = HgTheme.typography.caption,
-                        color = colors.mutedForeground,
-                    )
-                    RateLine(prefix = "↓", value = formatRate(traffic.rxRate), emphasized = true)
-                    RateLine(prefix = "↑", value = formatRate(traffic.txRate), emphasized = false)
-                }
-                HgMetric(
-                    label = "运行时长",
-                    value = if (uptime > 0) formatDuration(uptime) else "—",
-                    caption = "服务已连续运行",
-                    modifier = Modifier.weight(1f),
-                )
+        } else {
+            SlidingRows(clients.take(PREVIEW_COUNT), keyOf = { it.id }, modifier = Modifier.padding(top = 8.dp)) { index, client ->
+                DeviceRow(client = client, onClick = { actions.onOpenDevice(client) }, divider = index > 0)
             }
         }
     }
 }
 
-/**
- * 每秒自己往前走的运行时长。
- *
- * 状态几秒才刷一次，直接把 `status.uptimeMs` 渲染出来，秒数就会卡着三秒跳一格。
- * 这里按秒重新读一次——`uptimeMs` 是算出来的，读一次就是一次当下的值。
- */
-@Composable
-private fun rememberUptime(status: HotspotStatus): Long {
-    var value by remember { mutableLongStateOf(status.uptimeMs) }
-    LaunchedEffect(status.serviceStartedElapsed) {
-        while (true) {
-            value = status.uptimeMs
-            delay(1_000)
-        }
-    }
-    return value
-}
-
-/** 一行网速读数。下行是大多数人真正盯着的那个数，字重高一档。 */
-@Composable
-private fun RateLine(prefix: String, value: String, emphasized: Boolean) {
-    val colors = HgTheme.colors
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(text = prefix, style = HgTheme.typography.caption, color = colors.mutedForeground)
-        Text(
-            text = value,
-            style = if (emphasized) HgTheme.typography.bodyMedium else HgTheme.typography.small,
-            color = if (emphasized) colors.foreground else colors.mutedForeground,
-        )
-    }
-}
+private const val PREVIEW_COUNT = 4

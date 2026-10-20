@@ -58,6 +58,13 @@ data class DeviceProfile(
     val lastIp: String? = null,
     val firstSeenAt: Long = 0L,
     val lastSeenAt: Long = 0L,
+    /**
+     * 这一次连上热点是什么时候。
+     *
+     * 只放内存的话，应用一重启（升级、被系统杀掉重建）所有设备都变成「刚连上」。
+     * 落库之后，只要设备中间没断过（上次见到它不超过几分钟），连接时长就接得上。
+     */
+    val sessionStartAt: Long = 0L,
 
     /** 跨会话累计流量（客户端视角：rx=下载、tx=上传）。 */
     val totalRxBytes: Long = 0L,
@@ -126,30 +133,6 @@ data class TrafficSample(
     val rxBytes: Long,
     val txBytes: Long,
 )
-
-/**
- * 流量配额状态。整表只有一行。
- *
- * 单独存不放 DataStore，是因为它要跟采样数据在同一个事务里更新。
- */
-@Entity(tableName = "quota_state")
-data class QuotaState(
-    @PrimaryKey val id: Int = SINGLETON_ID,
-    /** 当前统计周期的起点。 */
-    val periodStartAt: Long = 0L,
-    /** 本周期已消耗（上行 + 下行）。 */
-    val consumedBytes: Long = 0L,
-    /** 上一次读到的网卡累计值，用来算增量并识别计数器归零。 */
-    val lastCounterRx: Long = 0L,
-    val lastCounterTx: Long = 0L,
-    /** 是否已经因为超限断过移动数据。 */
-    val breached: Boolean = false,
-    val breachedAt: Long = 0L,
-) {
-    companion object {
-        const val SINGLETON_ID = 1
-    }
-}
 
 /**
  * 一张 SIM 卡在当前计费周期内的用量与配额状态。

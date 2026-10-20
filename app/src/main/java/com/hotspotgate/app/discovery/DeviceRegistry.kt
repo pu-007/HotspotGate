@@ -52,16 +52,21 @@ class DeviceRegistry(
             writeMutex.withLock {
                 val existing = profiles.find(mac)
                 if (existing == null) {
+                    val since = client.firstSeenAt.takeIf { it > 0 } ?: now
                     profiles.upsert(
                         DeviceProfile(
                             mac = mac,
                             lastIp = client.ip,
-                            firstSeenAt = client.firstSeenAt.takeIf { it > 0 } ?: now,
+                            firstSeenAt = since,
                             lastSeenAt = now,
+                            sessionStartAt = since,
                         )
                     )
                 } else {
-                    profiles.touch(mac, client.ip, now)
+                    // 上次见到它是不久之前：中间没断过，沿用原来的起点；隔久了就是新的一次连接
+                    val continuing = existing.sessionStartAt > 0 && now - existing.lastSeenAt <= SESSION_GAP_MS
+                    val sessionStart = if (continuing) existing.sessionStartAt else client.firstSeenAt.takeIf { it > 0 } ?: now
+                    profiles.touch(mac, client.ip, now, sessionStart)
                 }
             }
         }
@@ -166,6 +171,12 @@ class DeviceRegistry(
 
     suspend fun groups(): List<String> = profiles.groups().sorted()
 
+    /** 删掉一台设备的档案。只该对离线设备调用，见 HotspotManager.forgetDevice。 */
+    suspend fun forget(mac: String) {
+        writeMutex.withLock { profiles.delete(mac) }
+        ipToMac.entries.removeIf { it.value == mac }
+    }
+
     /** 把本轮统计到的增量累加进设备的历史总量。 */
     suspend fun addUsage(mac: String, rx: Long, tx: Long) {
         if (rx <= 0 && tx <= 0) return
@@ -196,5 +207,7 @@ class DeviceRegistry(
 
     private companion object {
         const val MAX_TAGS = 8
+        /** 超过这么久没见到，就算断开过，下次出现是新的一次连接。 */
+        const val SESSION_GAP_MS = 3 * 60_000L
     }
 }
