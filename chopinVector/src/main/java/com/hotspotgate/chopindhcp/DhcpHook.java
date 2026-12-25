@@ -105,6 +105,17 @@ public final class DhcpHook implements IXposedHookLoadPackage {
                             return;
                         }
                         Set<Inet4Address> guarded = guardedAddresses(repository, param.thisObject);
+                        Object currentLease = leaseForClient(repository, param.thisObject,
+                                (byte[]) param.args[0], (MacAddress) param.args[1]);
+                        if (currentLease != null && !target.equals(netAddr(currentLease))) {
+                            Method release = repository.getMethod("releaseLease", byte[].class,
+                                    MacAddress.class, Inet4Address.class);
+                            Object released = release.invoke(param.thisObject, param.args[0],
+                                    param.args[1], netAddr(currentLease));
+                            if (Boolean.FALSE.equals(released)) {
+                                throw new IllegalStateException("Could not move the existing lease to its reservation");
+                            }
+                        }
                         guarded.remove(target);
                         field(repository, "mReservedAddrs").set(param.thisObject, guarded);
                         param.setObjectExtra("chopin.target", target);
@@ -221,6 +232,16 @@ public final class DhcpHook implements IXposedHookLoadPackage {
     private static Object leaseAt(Class<?> repository, Object instance, Inet4Address target) throws Exception {
         List<?> leases = (List<?>) repository.getMethod("getCommittedLeases").invoke(instance);
         for (Object lease : leases) if (target.equals(netAddr(lease))) return lease;
+        return null;
+    }
+
+    private static Object leaseForClient(Class<?> repository, Object instance,
+                                         byte[] clientId, MacAddress mac) throws Exception {
+        List<?> leases = (List<?>) repository.getMethod("getCommittedLeases").invoke(instance);
+        for (Object lease : leases) {
+            if ((boolean) lease.getClass().getMethod("matchesClient", byte[].class, MacAddress.class)
+                    .invoke(lease, clientId, mac)) return lease;
+        }
         return null;
     }
 
