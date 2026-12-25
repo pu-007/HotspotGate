@@ -80,11 +80,11 @@ object SimController {
         slotIndex: Int,
         preference: NetworkPreference,
     ): SimActionResult {
-        val current = readAllowedMask(subId)
+        val current = readAllowedMask(subId, slotIndex)
             ?: return SimActionResult.Failure("读不到当前的网络制式，无法切换")
 
         // 读不到出厂默认时退回当前值——宁可维持原状，也不要凭空造一份清单
-        val baseline = RadioProfile.factoryMask(slotIndex) ?: current
+        val baseline = if (android.os.Build.DEVICE == "chopin") current else RadioProfile.factoryMask(slotIndex) ?: current
         val target = when (preference) {
             NetworkPreference.PREFER_5G -> baseline or NetworkPreference.NR_BIT
             NetworkPreference.LTE_ONLY -> baseline and NetworkPreference.NR_BIT.inv()
@@ -117,8 +117,8 @@ object SimController {
 
         // 命令说 completed 不等于 radio 认了。回读一次，不一致就如实报错——
         // 界面显示成功、实际制式没动，正是上一版最误导人的地方。
-        val applied = readAllowedMask(subId)
-        if (applied != null &&
+        val applied = readAllowedMask(subId, slotIndex)
+        if (applied == null ||
             (applied and NetworkPreference.NR_BIT) != (target and NetworkPreference.NR_BIT)
         ) {
             Logx.w("下发后回读不一致：期望 $target，实际 $applied")
@@ -135,7 +135,8 @@ object SimController {
      * 按 subId 逐行匹配，不用 `grep -m1` 取第一条——双卡时每张卡都印一份，
      * 取第一条等于永远读卡槽 0 的值，切第二张卡就会拿着别人的掩码去改。
      */
-    private suspend fun readAllowedMask(subId: Int): Long? {
+    private suspend fun readAllowedMask(subId: Int, slotIndex: Int): Long? {
+        SimReader.readUserMasks()[subId to slotIndex]?.let { return it }
         val result = RootShell.slow.exec(
             "dumpsys isub 2>/dev/null | grep -E 'SubscriptionInfoInternal: id=' | head -6"
         )

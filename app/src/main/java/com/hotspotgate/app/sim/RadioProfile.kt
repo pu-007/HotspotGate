@@ -129,7 +129,8 @@ object RadioProfile {
      * 用户主动锁 4G 不该被说成「配置异常」。
      */
     fun isDegraded(currentMask: Long, factoryMask: Long?): Boolean {
-        if (factoryMask == null || currentMask == 0L) return false
+        // chopin 常用手动 LTE/NR 掩码，不能自动重置到全制式。
+        if (android.os.Build.DEVICE == "chopin" || factoryMask == null || currentMask == 0L) return false
         val expected = factoryMask and NR.inv()
         val actual = currentMask and NR.inv()
         // 只关心「缺」，多出来的位是 ROM 自己加的，不算毛病

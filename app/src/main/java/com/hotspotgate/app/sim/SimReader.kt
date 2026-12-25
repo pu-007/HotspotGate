@@ -87,7 +87,6 @@ object SimReader {
     private const val SECTION_REGISTRY = "@@REG"
     private const val SECTION_SETTINGS = "@@SET"
 
-    /** `id=1 ... simSlotIndex=0 ... displayName=CARD 1 carrierName=中国广电` */
     /** MIUI 和 AOSP 的订阅信息字段顺序、末尾字段并不完全一致。 */
     private val SUB_ID_REGEX = Regex("""(?:^|[\s,{])id=(\d+)""")
     private val SLOT_REGEX = Regex("""(?:^|[\s,{])simSlotIndex=(-?\d+)""")
@@ -110,14 +109,17 @@ object SimReader {
     suspend fun read(): List<SimSnapshot> {
         val output = RootShell.slow.exec(buildCommand(), timeoutMs = 15_000)
         if (!output.ok) {
-            Logx.w("读取 SIM 信息失败：${output.text.take(120)}")
-            return emptyList()
+            error("读取 SIM 信息失败，退出码 ${output.code}")
         }
 
         val sections = splitSections(output.stdout)
-        val subs = parseSubscriptions(sections[SECTION_SUB].orEmpty())
+        val records = sections[SECTION_SUB].orEmpty()
+        val active = records.indexOfFirst { it.trim() == "ActiveSubInfoList:" }
+        val lines = if (active < 0) records else records.drop(active + 1)
+            .takeWhile { it.trimStart().startsWith("{id=") }
+        val subs = parseSubscriptions(lines)
         if (subs.isEmpty()) {
-            Logx.w("没有解析出任何 SIM 卡，原始输出 ${output.stdout.size} 行")
+            check(active >= 0) { "缺少活动订阅列表" }
             return emptyList()
         }
 
@@ -129,7 +131,9 @@ object SimReader {
         val settings = parseSettings(sections[SECTION_SETTINGS].orEmpty())
 
         Logx.d("读到 ${subs.size} 张 SIM：${subs.joinToString { "sub${it.subId}@slot${it.slotIndex}" }}")
+        val masks = if (subs.any { it.allowedMask == 0L }) readUserMasks() else emptyMap()
         return subs.map { sub ->
+            val mask = masks[sub.subId to sub.slotIndex] ?: sub.allowedMask
             val radio = radioBySlot[sub.slotIndex]
             val factoryMask = RadioProfile.factoryMask(sub.slotIndex)
             val inService = sub.carrierName.isNotBlank() && !CarrierNames.isNoService(sub.carrierName)
@@ -152,12 +156,25 @@ object SimReader {
                 // 没有 mobile_data<subId> 这一项时按开启算：系统默认就是开的
                 dataEnabled = settings.mobileData[sub.subId] ?: true,
                 inService = inService,
-                preference = NetworkPreference.fromAllowedMask(sub.allowedMask),
-                allowedMask = sub.allowedMask,
-                radioDegraded = RadioProfile.isDegraded(sub.allowedMask, factoryMask),
-                radioSummary = RadioProfile.describe(sub.allowedMask),
+                preference = NetworkPreference.fromAllowedMask(mask),
+                allowedMask = mask,
+                radioDegraded = RadioProfile.isDegraded(mask, factoryMask),
+                radioSummary = if (mask == 0L) "制式未知" else RadioProfile.describe(mask),
             )
         }
+    }
+
+    // MIUI 14 的 isub 省略了用户制式。只取需要的三列，并核对卡槽，避免换卡时串卡。
+    internal suspend fun readUserMasks(): Map<Pair<Int, Int>, Long> {
+        val result = RootShell.slow.exec(
+            "content query --uri content://telephony/siminfo --projection _id:sim_id:allowed_network_types_for_reasons"
+        )
+        val row = Regex("""_id=(\d+), sim_id=(\d+), allowed_network_types_for_reasons=.*?user=(\d+)""")
+        return result.stdout.mapNotNull { line ->
+            val match = row.find(line) ?: return@mapNotNull null
+            val (id, slot, mask) = match.destructured
+            (id.toInt() to slot.toInt()) to mask.toLong()
+        }.toMap()
     }
 
     private fun buildCommand(): String = buildString {
@@ -165,11 +182,11 @@ object SimReader {
         // 整行取出交给 Kotlin 解析。别在这里用 {n,m} 截断——Android 自带的 toybox grep
         // 不支持大范围重复计数，会直接报 invalid repetition count 然后整条命令失败。
         // 匹配的行只有几条，多传几 KB 无所谓。
-        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal:|SubscriptionInfo:|\\{id='; ")
+        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal:|SubscriptionInfo:|ActiveSubInfoList|AllSubInfoList|^[[:space:]]*[{]id='; ")
         append("echo $SECTION_REGISTRY; ")
         append("dumpsys telephony.registry 2>/dev/null | grep -E 'Phone Id=|mSignalStrength=|mTelephonyDisplayInfo=' | head -40; ")
         append("echo $SECTION_SETTINGS; ")
-        append("settings list global 2>/dev/null | grep -E '^mobile_data|^multi_sim_data_call'")
+        append("settings list global 2>/dev/null | grep -E '^mobile_data|^multi_sim_data_call' || true")
     }
 
     private fun splitSections(lines: List<String>): Map<String, List<String>> {

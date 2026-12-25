@@ -50,11 +50,9 @@ class SimManager(context: Context) {
 
         // 卡信息（运营商、信号、制式）读得比流量稀疏一些
         if (forceRead || now - lastReadAt >= READ_INTERVAL_MS || lastSnapshots.isEmpty()) {
-            val snapshots = runCatching { SimReader.read() }.getOrElse {
+            runCatching { SimReader.read() }.onFailure {
                 Logx.w("读取 SIM 状态失败", it)
-                emptyList()
-            }
-            if (snapshots.isNotEmpty()) {
+            }.onSuccess { snapshots ->
                 lastSnapshots = snapshots
                 lastReadAt = now
             }
