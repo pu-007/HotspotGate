@@ -3,6 +3,9 @@ package com.hotspotgate.app.hotspot
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import com.hotspotgate.app.data.ClientDevice
+import com.hotspotgate.app.data.db.DeviceProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -11,11 +14,37 @@ data class DhcpReservationLookup(
     val hookLoaded: Boolean = false,
     val ip: String? = null,
     val manual: Boolean = false,
+    val activeIp: String? = null,
     val error: String? = null,
 )
 
 object DhcpReservationClient {
     private val uri = Uri.parse("content://com.hotspotgate.chopindhcp.reservations/leases")
+
+    // Called on IO. The provider records a successful import so deleting a reservation sticks.
+    fun importRecent(context: Context, clients: List<ClientDevice>, profiles: Collection<DeviceProfile>): Boolean {
+        val rows = linkedMapOf<String, Bundle>()
+        fun add(mac: String?, ip: String?, seen: Long) {
+            if (mac == null || ip == null || !ip.startsWith("192.168.104.") || rows.size >= 254) return
+            rows.putIfAbsent(mac.lowercase(), Bundle().apply {
+                putString("mac", mac)
+                putString("ip", ip)
+                putLong("lastSeenAt", seen)
+            })
+        }
+        val now = System.currentTimeMillis()
+        clients.forEach { add(it.mac, it.ip, now) }
+        profiles.sortedByDescending { it.lastSeenAt }.forEach { add(it.mac, it.lastIp, it.lastSeenAt) }
+        if (rows.isEmpty()) return false
+        val input = Bundle().apply { putParcelableArrayList("reservations", ArrayList(rows.values)) }
+        return try {
+            context.contentResolver.call(uri, "import", null, input)?.getBoolean("complete") == true
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            false // Module absent, locked or still starting. Retry on a later scan.
+        }
+    }
 
     suspend fun lookup(context: Context, mac: String): DhcpReservationLookup = withContext(Dispatchers.IO) {
         try {
@@ -31,6 +60,7 @@ object DhcpReservationClient {
                 hookLoaded = hookStatus?.getBoolean("hookStarted") == true,
                 ip = result.takeIf { it.getBoolean("found") }?.getString("ip"),
                 manual = result.getBoolean("manual"),
+                activeIp = result.getString("activeIp"),
             )
         } catch (error: Exception) {
             DhcpReservationLookup(false, error = error.message ?: "DHCP 地址保留模块未安装")

@@ -36,7 +36,7 @@ public final class ReservationProvider extends ContentProvider {
     private long lastSnapshot;
     private boolean attached() {
         return hook != null && hook.isBinderAlive()
-                && android.os.SystemClock.elapsedRealtime() - lastSnapshot < 180_000L;
+                && android.os.SystemClock.elapsedRealtime() - lastSnapshot < LeasePolicy.SNAPSHOT_TTL;
     }
     private static final long AUTO_RETENTION_MS = 90L * 24 * 60 * 60 * 1000;
     private static final Pattern MAC = Pattern.compile("[0-9a-f]{2}(:[0-9a-f]{2}){5}");
@@ -44,13 +44,19 @@ public final class ReservationProvider extends ContentProvider {
     private final Map<String, String> occupants = new HashMap<>();
 
     @Override public boolean onCreate() {
+        return true;
+    }
+
+    private boolean openStorage() {
+        if (database != null) return true;
         Context context = providerContext();
         Context storage = context.createDeviceProtectedStorageContext();
         // Preview 1.0 stored the database in credential-protected storage.
-        if (context.getSystemService(android.os.UserManager.class).isUserUnlocked()
-                && context.getDatabasePath("chopin-dhcp.db").exists()
-                && !storage.getDatabasePath("chopin-dhcp.db").exists()) {
-            if (!storage.moveDatabaseFrom(context, "chopin-dhcp.db")) return false;
+        if (!storage.getDatabasePath("chopin-dhcp.db").exists()) {
+            // Do not mask a locked preview database with a new, empty database.
+            if (!context.getSystemService(android.os.UserManager.class).isUserUnlocked()) return false;
+            if (context.getDatabasePath("chopin-dhcp.db").exists()
+                    && !storage.moveDatabaseFrom(context, "chopin-dhcp.db")) return false;
         }
         database = new Database(storage);
         return true;
@@ -83,6 +89,7 @@ public final class ReservationProvider extends ContentProvider {
 
     @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         if (!isTrustedCaller()) return error("调用方不受信任");
+        if (!openStorage()) return error("请先解锁手机以迁移地址保留数据");
         Bundle input = extras == null ? Bundle.EMPTY : extras;
         if ("status".equals(method)) return status();
         if ("detach".equals(method)) {
@@ -106,7 +113,15 @@ public final class ReservationProvider extends ContentProvider {
         String mac = normalizeMac(input.getString(EXTRA_MAC, arg));
         switch (method) {
             case "list": return list();
-            case "lookup": return lookup(mac);
+            case "lookup": {
+                Bundle result = lookup(mac);
+                if (attached()) {
+                    for (Map.Entry<String, String> lease : occupants.entrySet()) {
+                        if (lease.getValue().equals(mac)) result.putString("activeIp", lease.getKey());
+                    }
+                }
+                return result;
+            }
             case "reserve": return reserve(input, mac);
             case "learn":
                 requireSystemCaller();
@@ -124,10 +139,15 @@ public final class ReservationProvider extends ContentProvider {
         db.beginTransaction();
         try {
             purgeExpiredAutomaticLeases();
+            db.execSQL("CREATE TABLE IF NOT EXISTS migration (name TEXT PRIMARY KEY)");
+            ContentValues marker = new ContentValues();
+            marker.put("name", "recent");
+            boolean first = db.insertWithOnConflict("migration", null, marker, SQLiteDatabase.CONFLICT_IGNORE) != -1;
             long now = System.currentTimeMillis();
             int count = 0;
             // HotspotGate sends online clients first, then profiles ordered by last sighting.
             for (Bundle row : rows) {
+                if (!first) break;
                 String mac = normalizeMac(row.getString(EXTRA_MAC));
                 String ip = row.getString(EXTRA_IP);
                 long seen = row.getLong(EXTRA_LAST_SEEN);
@@ -141,10 +161,11 @@ public final class ReservationProvider extends ContentProvider {
                 values.put("last_seen", seen);
                 if (db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1) count++;
             }
-            db.setTransactionSuccessful();
+            if (!first || count > 0) db.setTransactionSuccessful();
             Bundle result = new Bundle();
             result.putBoolean("ok", true);
             result.putInt("imported", count);
+            result.putBoolean("complete", !first || count > 0);
             return result;
         } finally {
             db.endTransaction();

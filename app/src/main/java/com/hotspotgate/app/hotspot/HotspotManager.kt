@@ -103,6 +103,9 @@ object HotspotManager {
     private var scope: CoroutineScope? = null
     private var hotspotJob: Job? = null
     private var simJob: Job? = null
+    private var importJob: Job? = null
+    @Volatile private var importedReservations = false
+    private var nextImportAttempt = 0L
 
     private var retryDelayMs = RETRY_MIN_MS
     private var nextRetryAt = 0L
@@ -309,6 +312,15 @@ object HotspotManager {
         val sample = computeDeltas(traffic, clients, perClient)
 
         val profiles = registry.snapshot()
+        val elapsed = SystemClock.elapsedRealtime()
+        if (address.interfaceName == "ap0" && address.ipv4 == "192.168.104.95" && address.prefixLength == 24 &&
+            !importedReservations && importJob?.isActive != true && elapsed >= nextImportAttempt
+        ) {
+            nextImportAttempt = elapsed + 60_000L
+            importJob = scope?.launch(Dispatchers.IO) {
+                importedReservations = DhcpReservationClient.importRecent(appContext, clients, profiles.values)
+            }
+        }
         val enriched = clients.map { client ->
             val counter = perClient[client.ip]
             val profile = client.mac?.let { profiles[it] }
@@ -836,8 +848,12 @@ object HotspotManager {
     suspend fun dhcpReservation(mac: String): DhcpReservationLookup =
         DhcpReservationClient.lookup(appContext, mac)
 
-    suspend fun setDhcpReservation(mac: String, ip: String?): HotspotActionResult =
-        DhcpReservationClient.save(appContext, mac, ip)
+    suspend fun setDhcpReservation(mac: String, ip: String?): HotspotActionResult {
+        if (ip != null && _state.value.clients.any { it.ip == ip.trim() && !it.mac.equals(mac, true) }) {
+            return HotspotActionResult.Failure("该地址正由其他在线设备使用")
+        }
+        return DhcpReservationClient.save(appContext, mac, ip)
+    }
 
     /**
      * 忘掉一台设备：档案和它的流量历史一起删。
