@@ -67,7 +67,6 @@ object HotspotController {
             SecurityType.OPEN -> 0
             SecurityType.WPA2 -> 1
             SecurityType.WPA3 -> 2
-            SecurityType.WPA3_TRANSITION -> 4
         }
         val band = when (config.band) {
             Band.BAND_2G -> 1

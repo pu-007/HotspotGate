@@ -89,8 +89,11 @@ class SettingsRepository(private val context: Context) {
             if (version < 2) {
                 if (prefs[Keys.REFRESH_INTERVAL] == 3_000L) prefs[Keys.REFRESH_INTERVAL] = 2_000L
                 Keys.LEGACY_QUOTA.forEach { prefs.remove(it) }
-                prefs[Keys.CONFIG_VERSION] = CURRENT_CONFIG_VERSION
             }
+            if (version < 3 && prefs[Keys.SECURITY] == "WPA3_TRANSITION") {
+                prefs[Keys.SECURITY] = SecurityType.WPA2.name
+            }
+            if (version < CURRENT_CONFIG_VERSION) prefs[Keys.CONFIG_VERSION] = CURRENT_CONFIG_VERSION
         }
         migrated = true
     }
@@ -170,6 +173,6 @@ class SettingsRepository(private val context: Context) {
         name?.let { runCatching { enumValueOf<T>(it) }.getOrNull() }
 
     private companion object {
-        const val CURRENT_CONFIG_VERSION = 2
+        const val CURRENT_CONFIG_VERSION = 3
     }
 }

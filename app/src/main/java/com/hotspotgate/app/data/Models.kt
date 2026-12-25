@@ -10,7 +10,6 @@ enum class SecurityType(
     val description: String,
 ) {
     WPA2("wpa2", "WPA2", "WPA", "兼容性最好，几乎所有设备都能连"),
-    WPA3_TRANSITION("wpa3_transition", "WPA2/WPA3", "WPA", "新设备走 WPA3，老设备自动回落 WPA2"),
     WPA3("wpa3", "WPA3", "SAE", "最安全，但部分老设备连不上"),
     OPEN("open", "开放", "nopass", "不需要密码，范围内谁都能连");
 

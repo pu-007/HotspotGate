@@ -96,7 +96,6 @@ const BAND_OPTIONS = [
 
 const SECURITY_OPTIONS = [
   { value: 'WPA2', label: 'WPA2', hint: '兼容性最好' },
-  { value: 'WPA3_TRANSITION', label: 'WPA2/WPA3 混合', hint: '新设备用 WPA3，老设备也能连' },
   { value: 'WPA3', label: 'WPA3', hint: '更安全，老设备可能连不上' },
   { value: 'OPEN', label: '开放（无密码）', hint: '谁都能连，不建议' },
 ]
