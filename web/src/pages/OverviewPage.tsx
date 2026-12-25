@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ArrowDownUp, CardSim, Clock, MonitorSmartphone, QrCode, RefreshCw, WifiOff } from 'lucide-react'
+import { ArrowDownUp, Battery, BatteryCharging, CardSim, Clock, MonitorSmartphone, QrCode, RefreshCw, WifiOff } from 'lucide-react'
 
 import { useGate, useTickingUptime } from '@/app/gate'
 import { LazyTrafficChart } from '@/components/charts'
@@ -74,7 +74,7 @@ function StatTiles({ state }: { state: GateState }) {
   const dataSim = state.sims.find((sim) => sim.isDefaultData) ?? state.sims[0]
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
       <StatTile
         rise={1}
         label="今日流量"
@@ -106,6 +106,19 @@ function StatTiles({ state }: { state: GateState }) {
         }
       />
       <UptimeTile uptimeMs={state.hotspot.uptimeMs} />
+      <StatTile
+        rise={5}
+        label="手机电量"
+        icon={state.hotspot.batteryCharging ? <BatteryCharging /> : <Battery />}
+        value={<Metric value={state.hotspot.batteryPercent} unit="%" />}
+        caption={
+          state.hotspot.batteryCharging
+            ? '正在充电'
+            : state.hotspot.batteryPlugged
+              ? '已接电 · 未充电'
+              : '未接电'
+        }
+      />
       <StatTile
         rise={4}
         label="数据卡本月用量"

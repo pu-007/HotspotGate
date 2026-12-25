@@ -33,6 +33,9 @@ export interface HotspotInfo {
   domainUrl: string | null
   clientCount: number
   rootAvailable: boolean
+  batteryPercent: number
+  batteryCharging: boolean
+  batteryPlugged: boolean
   /** 前台服务已连续运行的毫秒数。0 表示服务尚未起来。 */
   uptimeMs: number
   error: string | null
@@ -262,6 +265,9 @@ export function normalizeState(raw: unknown): GateState {
       domainUrl: null,
       clientCount: 0,
       rootAvailable: true,
+      batteryPercent: 0,
+      batteryCharging: false,
+      batteryPlugged: false,
       uptimeMs: 0,
       error: null,
       ...hotspot,

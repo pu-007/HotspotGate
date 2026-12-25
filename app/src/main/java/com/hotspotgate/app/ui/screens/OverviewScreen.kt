@@ -190,6 +190,22 @@ fun OverviewScreen(
             }
         }
 
+        item(key = "battery") {
+            val battery = status.batteryPercent
+            StatTile(
+                icon = LucideIcons.Activity,
+                label = "手机电量",
+                value = "$battery",
+                numeric = battery.toDouble(),
+                unit = "%",
+                caption = when {
+                    status.batteryCharging -> "正在充电"
+                    status.batteryPlugged -> "已接电 · 未充电"
+                    else -> "未接电"
+                },
+            )
+        }
+
         item(key = "trend") {
             TrendCard(chart, actions.onSelectRange, Modifier.entrance(clock, 3))
         }

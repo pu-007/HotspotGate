@@ -1,6 +1,9 @@
 package com.hotspotgate.app.hotspot
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.SystemClock
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
@@ -207,6 +210,7 @@ object HotspotManager {
 
             while (isActive) {
                 val startedAt = SystemClock.elapsedRealtime()
+                refreshBatteryStatus()
                 val current = settings.current()
                 runCatching { refreshHotspot(current) }
                     .onFailure { Logx.w("热点状态刷新失败", it) }
@@ -224,6 +228,29 @@ object HotspotManager {
                     .onFailure { Logx.w("SIM 状态刷新失败", it) }
                 delay(SIM_REFRESH_MS)
             }
+        }
+    }
+
+    /** 用系统 sticky 电池广播更新状态，不需要额外权限，也不依赖 root。 */
+    private fun refreshBatteryStatus() {
+        val context = appContext ?: return
+        val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED)) ?: return
+        val level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+        if (level < 0 || scale <= 0) {
+            Logx.w("读取系统电池状态失败：电量广播字段无效")
+            return
+        }
+        val status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+        val plugged = battery.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING
+        val percent = (level * 100 / scale).coerceIn(0, 100)
+        _state.update {
+            it.copy(status = it.status.copy(
+                batteryPercent = percent,
+                batteryCharging = charging,
+                batteryPlugged = plugged,
+            ))
         }
     }
 

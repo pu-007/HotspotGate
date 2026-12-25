@@ -162,6 +162,12 @@ object LanDomainRules {
 
 /** 热点当前状态。 */
 data class HotspotStatus(
+    /** 系统电池广播中的当前电量百分比。 */
+    val batteryPercent: Int = 0,
+    /** 是否正在充电。 */
+    val batteryCharging: Boolean = false,
+    /** 是否接入了外部电源。 */
+    val batteryPlugged: Boolean = false,
     val enabled: Boolean = false,
     val ssid: String? = null,
     val gatewayIpv4: String? = null,
