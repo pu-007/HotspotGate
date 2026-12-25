@@ -34,6 +34,7 @@ interface MockDevice {
   model: string | null
   evidence: string | null
   ip: string
+  reservationIp?: string | null
   group: string | null
   tags: string[]
   firstSeenAt: number
@@ -840,6 +841,13 @@ export function mockApi(): Plugin {
                 .sort((a, b) => b.lastSeenAt - a.lastSeenAt)
               return send(res, 200, { devices })
             }
+            const reservationMatch = path.match(/^\/api\/devices\/([^/]+)\/reservation$/)
+            if (reservationMatch) {
+              const mac = decodeURIComponent(reservationMatch[1]).toLowerCase()
+              const device = w.devices.find((item) => item.mac === mac)
+              if (!device) return fail(res, 404, '找不到这台设备')
+              return send(res, 200, { available: true, hookLoaded: true, ip: device.reservationIp ?? null, manual: Boolean(device.reservationIp) })
+            }
             const ranges: Record<string, number> = { '1h': HOUR, '6h': 6 * HOUR, '24h': DAY, '7d': 7 * DAY, '30d': 30 * DAY }
             if (path === '/api/traffic/history') {
               await sleep(90 + Math.random() * 120)
@@ -946,6 +954,16 @@ export function mockApi(): Plugin {
             return ok(res)
           }
 
+          const reservationMatch = path.match(/^\/api\/devices\/([^/]+)\/reservation$/)
+          if (reservationMatch) {
+            const mac = decodeURIComponent(reservationMatch[1]).toLowerCase()
+            const device = w.devices.find((item) => item.mac === mac)
+            if (!device) return fail(res, 404, '找不到这台设备')
+            if (body.ip === null) device.reservationIp = null
+            else if (typeof body.ip === 'string' && body.ip.trim()) device.reservationIp = body.ip.trim()
+            else return fail(res, 400, 'IPv4 地址不能为空')
+            return ok(res)
+          }
           const deviceMatch = path.match(/^\/api\/devices\/([^/]+)\/(rename|tags|group|forget)$/)
           if (deviceMatch) {
             const mac = decodeURIComponent(deviceMatch[1]).toLowerCase()

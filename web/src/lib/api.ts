@@ -409,6 +409,17 @@ export const setDeviceTags = (mac: string, tags: string[]) =>
 
 export const setDeviceGroup = (mac: string, group: string | null) =>
   postJson(`/api/devices/${encodeURIComponent(mac)}/group`, { group })
+export interface DhcpReservation {
+  available: boolean
+  hookLoaded: boolean
+  ip: string | null
+  manual: boolean
+  error?: string | null
+}
+export const fetchDhcpReservation = (mac: string, signal?: AbortSignal) =>
+  getJson<DhcpReservation>(`/api/devices/${encodeURIComponent(mac)}/reservation`, signal)
+export const setDhcpReservation = (mac: string, ip: string | null) =>
+  postJson(`/api/devices/${encodeURIComponent(mac)}/reservation`, { ip })
 
 /**
  * 忘记离线设备：删掉它的名字、标签、分组档案。在线设备后端返回 400。

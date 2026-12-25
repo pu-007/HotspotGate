@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.hotspotgate.app.data.HotspotConfig
+import com.hotspotgate.app.hotspot.HotspotManager
 import com.hotspotgate.app.ui.components.HgConfirmDialog
 import com.hotspotgate.app.ui.components.HgNavBar
 import com.hotspotgate.app.ui.components.NavItem
@@ -279,6 +280,8 @@ fun HotspotGateAppScreen(
             loadProfile = viewModel::loadProfile,
             loadGroups = viewModel::deviceGroups,
             loadChart = { viewModel.deviceChart(it) },
+            loadReservation = HotspotManager::dhcpReservation,
+            setReservation = HotspotManager::setDhcpReservation,
             onSave = { nickname, tags, group -> viewModel.saveDeviceProfile(mac, nickname, tags, group) },
             onForget = { viewModel.forgetDevice(mac) },
             onCopy = copy,

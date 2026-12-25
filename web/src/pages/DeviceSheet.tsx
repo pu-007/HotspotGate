@@ -6,18 +6,22 @@ import { UsageBars } from '@/components/charts'
 import { DeviceAvatar } from '@/components/DeviceIcon'
 import { RollingNumber } from '@/components/RollingNumber'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { useConfirm } from '@/components/ui/dialog'
 import { Badge, StatusDot } from '@/components/ui/feedback'
 import { Sheet } from '@/components/ui/sheet'
 import { useToast } from '@/components/ui/toast'
 import { invalidate, useCachedFetch } from '@/hooks/useCachedFetch'
 import {
+  fetchDhcpReservation,
   fetchDevices,
   fetchHistory,
   forgetDevice,
   renameDevice,
   setDeviceGroup,
+  setDhcpReservation,
   setDeviceTags,
+  type DhcpReservation,
   UnauthorizedError,
 } from '@/lib/api'
 import { copyText } from '@/lib/clipboard'
@@ -90,6 +94,23 @@ function DeviceDetail({
   const toast = useToast()
   const confirm = useConfirm()
   const perClient = state?.traffic.perClientAvailable ?? true
+  const [reservationState, setReservationState] = useState<DhcpReservation | null>(null)
+  const [reservationIp, setReservationIp] = useState('')
+  const [reservationBusy, setReservationBusy] = useState(false)
+  useEffect(() => {
+    if (!device.mac) return
+    let active = true
+    setReservationState(null)
+    fetchDhcpReservation(device.mac).then((result) => {
+      if (!active) return
+      setReservationState(result)
+      setReservationIp(result.ip ?? device.ip ?? '')
+    }).catch((error: unknown) => {
+      if (!active) return
+      setReservationState({ available: false, hookLoaded: false, ip: null, manual: false, error: error instanceof Error ? error.message : undefined })
+    })
+    return () => { active = false }
+  }, [device.mac, device.ip])
 
   /** 保存后立刻回显：拉一次状态 + 让设备档案重拉 */
   const afterSave = async () => {
@@ -100,6 +121,25 @@ function DeviceDetail({
   const fail = (e: unknown, fallback: string) => {
     if (e instanceof UnauthorizedError) return
     toast(e instanceof Error ? e.message : fallback, { tone: 'error' })
+  }
+  const refreshReservation = async () => {
+    if (!device.mac) return
+    const result = await fetchDhcpReservation(device.mac)
+    setReservationState(result)
+    setReservationIp(result.ip ?? device.ip ?? '')
+  }
+  const saveReservation = async (ip: string | null) => {
+    if (!device.mac) return
+    setReservationBusy(true)
+    try {
+      await setDhcpReservation(device.mac, ip)
+      await refreshReservation()
+      toast(ip ? '已固定到 ' + ip : '已取消固定 IP')
+    } catch (error) {
+      fail(error, 'DHCP 地址保留保存失败')
+    } finally {
+      setReservationBusy(false)
+    }
   }
 
   const forget = () =>
@@ -222,6 +262,44 @@ function DeviceDetail({
         </dl>
       </Section>
 
+      {device.mac && (
+        <Section title="DHCP 地址保留">
+          {reservationState === null ? (
+            <p className="text-callout text-text-3">正在读取地址保留状态…</p>
+          ) : !reservationState.available ? (
+            <p className="rounded-block bg-sunken/60 px-3 py-3 text-callout text-text-3">
+              安装并启用 HotspotGate DHCP 保留 Vector 模块后，可固定此设备的地址。
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-callout text-text-3">
+                {reservationState.hookLoaded
+                  ? reservationState.ip ? 'Hook 已加载，当前固定为 ' + reservationState.ip : 'Hook 已加载，尚未固定地址。'
+                  : 'Hook 尚未加载。地址可先保存，Vector 启用并重新加载进程后才会生效。'}
+              </p>
+              <label htmlFor="device-reservation-ip" className="block text-[13px] font-medium text-text-2">固定 IPv4 地址</label>
+              <Input
+                id="device-reservation-ip"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                value={reservationIp}
+                onChange={(event) => setReservationIp(event.target.value)}
+                placeholder={device.ip ?? '192.168.104.128'}
+                aria-label="固定 IPv4 地址"
+              />
+              <p className="text-caption text-text-3">热点网段 192.168.104.0/24，网关 192.168.104.95 不可用</p>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="primary" loading={reservationBusy} disabled={!reservationIp.trim() && !device.ip}
+                  onClick={() => void saveReservation(reservationIp.trim() || device.ip || null)}>
+                  保存固定 IP
+                </Button>
+                {reservationState.ip && <Button loading={reservationBusy} onClick={() => void saveReservation(null)}>取消固定</Button>}
+              </div>
+            </div>
+          )}
+        </Section>
+      )}
       {device.mac ? (
         <>
           <Section title="标签" hint={`回车添加，最多 ${MAX_TAGS} 个`}>

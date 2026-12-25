@@ -277,15 +277,44 @@ class WebServer(
 
     /** 设备改名、打标签、分组、遗忘。路径形如 `/api/devices/<mac>/rename`。 */
     private fun handleDeviceAction(session: IHTTPSession, uri: String): Response {
-        if (session.method != Method.POST) {
-            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
-        }
-
         val segments = uri.removePrefix("/api/devices/").split('/')
         if (segments.size < 2) return jsonResponse(StateJson.error("路径不完整"), Response.Status.BAD_REQUEST)
 
         val mac = segments[0].lowercase()
         val action = segments[1]
+        if (action == "reservation") {
+            return when (session.method) {
+                Method.GET -> {
+                    val result = runBlocking { HotspotManager.dhcpReservation(mac) }
+                    jsonResponse(
+                        JSONObject()
+                            .put("available", result.available)
+                            .put("hookLoaded", result.hookLoaded)
+                            .put("ip", result.ip ?: JSONObject.NULL)
+                            .put("manual", result.manual)
+                            .put("error", result.error ?: JSONObject.NULL)
+                            .toString(),
+                    )
+                }
+                Method.POST -> {
+                    val body = readJsonBody(session)
+                    if (body == null || !body.has("ip")) {
+                        return jsonResponse(StateJson.error("缺少 ip 字段"), Response.Status.BAD_REQUEST)
+                    }
+                    val rawIp = body.opt("ip")
+                    val ip = when {
+                        rawIp == JSONObject.NULL -> null
+                        rawIp is String && rawIp.isNotBlank() -> rawIp.trim()
+                        else -> return jsonResponse(StateJson.error("IPv4 地址不能为空"), Response.Status.BAD_REQUEST)
+                    }
+                    actionResponse(runBlocking { HotspotManager.setDhcpReservation(mac, ip) })
+                }
+                else -> jsonResponse(StateJson.error("必须使用 GET 或 POST"), Response.Status.METHOD_NOT_ALLOWED)
+            }
+        }
+        if (session.method != Method.POST) {
+            return jsonResponse(StateJson.error("必须使用 POST"), Response.Status.METHOD_NOT_ALLOWED)
+        }
         val body = readJsonBody(session)
 
         return when (action) {

@@ -11,6 +11,7 @@ import android.widget.TextView;
 /** Offline settings screen for managing DHCP reservations. */
 public final class ModuleActivity extends Activity {
     private TextView status;
+    private TextView message;
     private TextView reservations;
     private EditText mac;
     private EditText ip;
@@ -39,6 +40,8 @@ public final class ModuleActivity extends Activity {
         remove.setText("删除该设备保留");
         remove.setOnClickListener(view -> call("remove"));
         page.addView(remove, matchWrap());
+        message = new TextView(this);
+        page.addView(message, matchWrap());
         reservations = new TextView(this);
         page.addView(reservations, matchWrap());
         setContentView(page);
@@ -62,8 +65,8 @@ public final class ModuleActivity extends Activity {
             input.putString(ReservationProvider.EXTRA_MAC, mac.getText().toString());
             input.putString(ReservationProvider.EXTRA_IP, ip.getText().toString());
             Bundle result = getContentResolver().call(ReservationProvider.URI, method, null, input);
-            status.setText(result == null ? "操作失败" : result.getString("error", "已保存"));
-        } catch (RuntimeException error) { status.setText("保存失败：" + error.getMessage()); }
+            message.setText(result == null ? "操作失败" : result.getString("error", "已保存"));
+        } catch (RuntimeException error) { message.setText("保存失败：" + error.getMessage()); }
         refresh();
     }
 

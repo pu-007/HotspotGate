@@ -833,6 +833,12 @@ object HotspotManager {
         syncProfilesIntoState()
     }
 
+    suspend fun dhcpReservation(mac: String): DhcpReservationLookup =
+        DhcpReservationClient.lookup(appContext, mac)
+
+    suspend fun setDhcpReservation(mac: String, ip: String?): HotspotActionResult =
+        DhcpReservationClient.save(appContext, mac, ip)
+
     /**
      * 忘掉一台设备：档案和它的流量历史一起删。
      *

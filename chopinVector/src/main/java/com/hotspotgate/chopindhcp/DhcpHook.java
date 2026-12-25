@@ -42,6 +42,7 @@ public final class DhcpHook implements IXposedHookLoadPackage {
             hookOffers(repository);
             hookRequests(repository);
             hookCommits(repository);
+            hookParameterUpdates(repository);
             systemContext().getContentResolver().call(
                     ReservationProvider.URI, "hookStarted", null, Bundle.EMPTY);
             log("Installed native DHCP reservation hooks in " + packageParam.packageName);
@@ -69,7 +70,9 @@ public final class DhcpHook implements IXposedHookLoadPackage {
                         Inet4Address target = parseAddress(reservation.ip);
                         Object owner = leaseAt(repository, param.thisObject, target);
                         if (owner != null && !mac.equals(hwAddr(owner))) {
-                            throw new IllegalStateException("Reserved address is leased to another client");
+                            param.setThrowable(newDhcpException(repository, "OutOfAddressesException",
+                                    "Reserved address is leased to another client"));
+                            return;
                         }
                         Object current = param.getResult();
                         if (target.equals(netAddr(current))) return;
@@ -89,19 +92,19 @@ public final class DhcpHook implements IXposedHookLoadPackage {
         for (Method method : repository.getDeclaredMethods()) {
             if (!"requestLease".equals(method.getName()) || method.getParameterTypes().length != 7) continue;
             XposedBridge.hookMethod(method, new XC_MethodHook() {
-                private Set<Inet4Address> guarded;
-                private Inet4Address target;
 
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
                     try {
                         Reservation reservation = reservationFor((MacAddress) param.args[1]);
                         if (reservation == null) return;
-                        target = parseAddress(reservation.ip);
+                        Inet4Address target = parseAddress(reservation.ip);
                         Object owner = leaseAt(repository, param.thisObject, target);
                         if (owner != null && !((MacAddress) param.args[1]).equals(hwAddr(owner))) {
-                            throw new IllegalStateException("Reserved address is leased to another client");
+                            param.setThrowable(newDhcpException(repository, "InvalidAddressException",
+                                    "Reserved address is leased to another client"));
+                            return;
                         }
-                        guarded = guardedAddresses(repository, param.thisObject);
+                        Set<Inet4Address> guarded = guardedAddresses(repository, param.thisObject);
                         guarded.remove(target);
                         field(repository, "mReservedAddrs").set(param.thisObject, guarded);
                         param.setObjectExtra("chopin.target", target);
@@ -144,6 +147,24 @@ public final class DhcpHook implements IXposedHookLoadPackage {
 
     private static void protectReservedAddresses(Class<?> repository, Object instance) throws Exception {
         field(repository, "mReservedAddrs").set(instance, guardedAddresses(repository, instance));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void hookParameterUpdates(Class<?> repository) {
+        for (Method method : repository.getDeclaredMethods()) {
+            if (!"updateParams".equals(method.getName())) continue;
+            XposedBridge.hookMethod(method, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Set<Inet4Address> nativeReserved = new HashSet<>((Set<Inet4Address>)
+                                field(repository, "mReservedAddrs").get(param.thisObject));
+                        synchronized (NATIVE_RESERVED) {
+                            NATIVE_RESERVED.put(param.thisObject, nativeReserved);
+                        }
+                    } catch (Throwable error) { log("Could not refresh native DHCP exclusions: " + error); }
+                }
+            });
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -213,6 +234,17 @@ public final class DhcpHook implements IXposedHookLoadPackage {
 
     private static Inet4Address parseAddress(String value) throws Exception {
         return (Inet4Address) InetAddress.getByName(value);
+    }
+
+    private static Exception newDhcpException(Class<?> repository, String simpleName, String message)
+            throws Exception {
+        for (Class<?> nested : repository.getDeclaredClasses()) {
+            if (!simpleName.equals(nested.getSimpleName())) continue;
+            Constructor<?> constructor = nested.getDeclaredConstructor(String.class);
+            constructor.setAccessible(true);
+            return (Exception) constructor.newInstance(message);
+        }
+        throw new ClassNotFoundException(simpleName);
     }
 
     private static Field field(Class<?> type, String name) throws Exception {

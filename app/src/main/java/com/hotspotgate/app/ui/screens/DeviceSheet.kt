@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.hotspotgate.app.core.bytesMeasure
 import com.hotspotgate.app.core.formatBytes
 import com.hotspotgate.app.core.formatDateTime
@@ -40,6 +42,8 @@ import com.hotspotgate.app.data.db.DeviceKind
 import com.hotspotgate.app.data.db.DeviceProfile
 import com.hotspotgate.app.hotspot.ChartRange
 import com.hotspotgate.app.hotspot.ChartSeries
+import com.hotspotgate.app.hotspot.DhcpReservationLookup
+import com.hotspotgate.app.hotspot.HotspotActionResult
 import com.hotspotgate.app.ui.components.AreaChart
 import com.hotspotgate.app.ui.components.Badge
 import com.hotspotgate.app.ui.components.DeviceAvatar
@@ -71,6 +75,8 @@ fun DeviceSheet(
     loadProfile: suspend (String) -> DeviceProfile?,
     loadGroups: suspend () -> List<String>,
     loadChart: suspend (String) -> ChartSeries?,
+    loadReservation: suspend (String) -> DhcpReservationLookup,
+    setReservation: suspend (String, String?) -> HotspotActionResult,
     onSave: (nickname: String?, tags: List<String>, group: String?) -> Unit,
     onForget: () -> Unit,
     onCopy: (label: String, value: String) -> Unit,
@@ -79,10 +85,17 @@ fun DeviceSheet(
     var profile by remember { mutableStateOf<DeviceProfile?>(null) }
     var groups by remember { mutableStateOf(emptyList<String>()) }
     var chart by remember { mutableStateOf<ChartSeries?>(null) }
+    var reservation by remember(mac) { mutableStateOf<DhcpReservationLookup?>(null) }
+    var reservationIp by remember(mac) { mutableStateOf("") }
+    var reservationError by remember(mac) { mutableStateOf<String?>(null) }
+    var reservationSaving by remember(mac) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
     LaunchedEffect(mac) {
         profile = loadProfile(mac)
         groups = loadGroups()
         chart = loadChart(mac)
+        reservation = loadReservation(mac)
+        reservationIp = reservation?.ip ?: state.clients.firstOrNull { it.mac == mac }?.ip.orEmpty()
     }
 
     val client = state.clients.firstOrNull { it.mac == mac }
@@ -240,6 +253,42 @@ fun DeviceSheet(
                 }
             }
 
+            DhcpReservationEditor(
+                state = reservation,
+                ip = reservationIp,
+                onlineIp = client?.ip ?: profile?.lastIp,
+                error = reservationError,
+                saving = reservationSaving,
+                onIpChange = { reservationIp = it.take(15) },
+                onSave = { requestedIp ->
+                    coroutineScope.launch {
+                        reservationSaving = true
+                        when (val result = setReservation(mac, requestedIp)) {
+                            is HotspotActionResult.Success -> {
+                                reservation = loadReservation(mac)
+                                reservationIp = reservation?.ip.orEmpty()
+                                reservationError = null
+                            }
+                            is HotspotActionResult.Failure -> reservationError = result.reason
+                        }
+                        reservationSaving = false
+                    }
+                },
+                onRemove = {
+                    coroutineScope.launch {
+                        reservationSaving = true
+                        when (val result = setReservation(mac, null)) {
+                            is HotspotActionResult.Success -> {
+                                reservation = loadReservation(mac)
+                                reservationIp = client?.ip ?: profile?.lastIp.orEmpty()
+                                reservationError = null
+                            }
+                            is HotspotActionResult.Failure -> reservationError = result.reason
+                        }
+                        reservationSaving = false
+                    }
+                },
+            )
             // —— 备注 ——
             Column(
                 Modifier.padding(start = 18.dp, end = 18.dp, top = 22.dp),
@@ -396,6 +445,66 @@ private fun CopyMark(onClick: () -> Unit) {
         contentAlignment = Alignment.Center,
     ) {
         Icon(LucideIcons.Copy, contentDescription = "复制", tint = HgTheme.colors.text3, modifier = Modifier.size(15.dp))
+    }
+}
+
+@Composable
+private fun DhcpReservationEditor(
+    state: DhcpReservationLookup?,
+    ip: String,
+    onlineIp: String?,
+    error: String?,
+    saving: Boolean,
+    onIpChange: (String) -> Unit,
+    onSave: (String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val colors = HgTheme.colors
+    Column(
+        Modifier.padding(start = 18.dp, end = 18.dp, top = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SectionLabel("DHCP 地址保留")
+        when {
+            state == null -> Text("正在读取地址保留状态…", style = HgTheme.type.caption, color = colors.text3)
+            !state.available -> Text(
+                "安装并启用 HotspotGate DHCP 保留 Vector 模块后可固定此设备的地址。",
+                style = HgTheme.type.caption,
+                color = colors.text3,
+            )
+            else -> {
+                Text(
+                            if (state.hookLoaded) {
+                                state.ip?.let { "Hook 已加载，当前固定为 $it" } ?: "Hook 已加载，尚未固定地址。"
+                            } else {
+                                "Hook 尚未加载。地址可先保存，Vector 启用并重新加载进程后才会生效。"
+                            },
+                    style = HgTheme.type.caption,
+                    color = colors.text3,
+                )
+                HgTextField(
+                    value = ip,
+                    onValueChange = onIpChange,
+                    label = "固定 IPv4 地址",
+                    placeholder = onlineIp ?: "192.168.104.128",
+                    helper = "热点网段为 192.168.104.0/24，网关 192.168.104.95 不可用",
+                )
+                if (error != null) Text(error, style = HgTheme.type.caption, color = colors.text2)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HgButton(
+                        text = if (saving) "保存中…" else "保存固定 IP",
+                        enabled = !saving && (ip.isNotBlank() || onlineIp != null),
+                        onClick = { onSave(ip.trim().ifEmpty { onlineIp.orEmpty() }) },
+                    )
+                    if (state.ip != null) HgButton(
+                        text = "取消固定",
+                        enabled = !saving,
+                        style = HgButtonStyle.Secondary,
+                        onClick = onRemove,
+                    )
+                }
+            }
+        }
     }
 }
 
