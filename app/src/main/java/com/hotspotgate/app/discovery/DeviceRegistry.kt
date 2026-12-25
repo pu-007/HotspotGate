@@ -1,6 +1,8 @@
 package com.hotspotgate.app.discovery
 
 import android.content.Context
+import android.os.SystemClock
+import com.hotspotgate.app.core.RootShell
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.db.DeviceKind
@@ -42,12 +44,38 @@ class DeviceRegistry(
 
     suspend fun snapshot(): Map<String, DeviceProfile> = profiles.all().associateBy { it.mac }
 
+    private var nextLeaseRead = 0L
+    private var clientsByIp = emptyMap<String, String>()
+    @Volatile private var leaseNames = emptyMap<String, String>()
+
+    // MIUI 的 NetworkStack 记录 DHCP ACK。按 MAC 和当前地址双重匹配，跳过历史租约。
+    private suspend fun refreshLeaseNames(current: Map<String, String>) {
+        val now = SystemClock.elapsedRealtime()
+        if (current == clientsByIp && now < nextLeaseRead) return
+        val result = RootShell.slow.exec(
+            "dumpsys network_stack | grep -F '[ap0.DHCP] Transmitting DhcpRequestPacket with lease' | tail -100"
+        )
+        val names = mutableMapOf<String, String>()
+        for (line in result.stdout) {
+            val (mac, ip, name) = LEASE.find(line)?.destructured ?: continue
+            if (current[ip] != mac.lowercase()) continue
+            val host = name.trim().take(63)
+            if (host.isNotBlank() && !host.equals("null", true) && host != "*") names[mac.lowercase()] = host
+        }
+        leaseNames = names
+        clientsByIp = current
+        nextLeaseRead = now + 30_000
+    }
+
     /** 每轮扫描后调用：刷新 IP↔MAC 映射，并确保每台在线设备都有档案。 */
     suspend fun syncClients(clients: List<ClientDevice>) {
         val now = System.currentTimeMillis()
+        val current = clients.mapNotNull { client -> client.mac?.let { client.ip to it } }.toMap()
+        ipToMac.keys.retainAll(current.keys)
+        ipToMac.putAll(current)
+        refreshLeaseNames(current)
         clients.forEach { client ->
             val mac = client.mac ?: return@forEach
-            ipToMac[client.ip] = mac
 
             writeMutex.withLock {
                 val existing = profiles.find(mac)
@@ -67,6 +95,9 @@ class DeviceRegistry(
                     val continuing = existing.sessionStartAt > 0 && now - existing.lastSeenAt <= SESSION_GAP_MS
                     val sessionStart = if (continuing) existing.sessionStartAt else client.firstSeenAt.takeIf { it > 0 } ?: now
                     profiles.touch(mac, client.ip, now, sessionStart)
+                }
+                leaseNames[mac]?.let { name ->
+                    if (existing?.detectedName != name) profiles.updateDetectedName(mac, name)
                 }
             }
         }
@@ -145,9 +176,7 @@ class DeviceRegistry(
         if (kind != DeviceKind.UNKNOWN && confidence > 0) {
             profiles.updateKindIfBetter(mac, kind, confidence, evidence, model)
         }
-        if (!name.isNullOrBlank()) {
-            // 先把这个名字从别的设备上摘掉，避免两台机器显示成同一个名字
-            profiles.releaseNameFromOthers(name, mac)
+        if (!name.isNullOrBlank() && mac !in leaseNames) {
             profiles.updateDetectedName(mac, name)
         }
     }
@@ -206,6 +235,7 @@ class DeviceRegistry(
     }
 
     private companion object {
+        val LEASE = Regex("""hwAddr: ([\da-fA-F:]{17}), netAddr: ([\d.]+)/\d+,.*hostname:\s*(.*)""")
         const val MAX_TAGS = 8
         /** 超过这么久没见到，就算断开过，下次出现是新的一次连接。 */
         const val SESSION_GAP_MS = 3 * 60_000L
