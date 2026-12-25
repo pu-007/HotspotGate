@@ -1,6 +1,8 @@
 package com.hotspotgate.app.bridge;
 
+import android.net.wifi.SoftApConfiguration;
 import android.os.IBinder;
+import org.json.JSONObject;
 
 import java.lang.reflect.Method;
 
@@ -40,7 +42,9 @@ public final class SystemBridge {
                 return;
             }
             String command = args[0];
-            if ("get-default-data".equals(command)) {
+            if ("wifi-read".equals(command) || "wifi-write".equals(command)) {
+                ok(softAp(args));
+            } else if ("get-default-data".equals(command)) {
                 ok(String.valueOf(getDefaultDataSubId()));
             } else if ("set-default-data".equals(command)) {
                 int subId = Integer.parseInt(args[1]);
@@ -64,6 +68,42 @@ public final class SystemBridge {
         } catch (Throwable t) {
             fail(describe(t));
         }
+    }
+
+    /** Read or update the persistent MIUI SoftAP configuration through WifiService. */
+    private static String softAp(String[] args) throws Exception {
+        Object wifi = service("wifi", "android.net.wifi.IWifiManager");
+        Method getter = wifi.getClass().getMethod("getSoftApConfiguration");
+        SoftApConfiguration config = (SoftApConfiguration) getter.invoke(wifi);
+        if ("wifi-write".equals(args[0])) {
+            // Keep MIUI's client limits and blocked-device list while changing hotspot fields.
+            JSONObject request = new JSONObject(args[1]);
+            Class<SoftApConfiguration.Builder> type = SoftApConfiguration.Builder.class;
+            SoftApConfiguration.Builder builder = type.getConstructor(SoftApConfiguration.class)
+                    .newInstance(config);
+            type.getMethod("setSsid", String.class).invoke(builder, request.getString("ssid"));
+            int security = request.getInt("security");
+            type.getMethod("setPassphrase", String.class, int.class).invoke(builder,
+                    security == 0 ? null : request.getString("password"), security);
+            type.getMethod("setBand", int.class).invoke(builder, request.getInt("band"));
+            boolean saved = (Boolean) wifi.getClass()
+                    .getMethod("setSoftApConfiguration", SoftApConfiguration.class, String.class)
+                    .invoke(wifi, builder.build(), "com.android.shell");
+            if (!saved) throw new IllegalStateException("系统拒绝保存热点设置");
+            config = (SoftApConfiguration) getter.invoke(wifi);
+            if (!request.getString("ssid").equals(config.getSsid())
+                    || security != config.getSecurityType()
+                    || !request.getString("password").equals(config.getPassphrase())
+                    || (request.getInt("band") != 0
+                    && config.getChannels().get(request.getInt("band"), Integer.MIN_VALUE)
+                    != 0)) {
+                throw new IllegalStateException("系统回读的热点设置与请求不一致");
+            }
+        }
+        return new JSONObject().put("ssid", config.getSsid())
+                .put("password", config.getPassphrase())
+                .put("security", config.getSecurityType())
+                .put("channels", config.getChannels().toString()).toString();
     }
 
     // ---- ISub ----

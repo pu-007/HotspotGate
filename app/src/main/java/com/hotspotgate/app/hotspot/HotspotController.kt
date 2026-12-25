@@ -2,8 +2,11 @@ package com.hotspotgate.app.hotspot
 
 import com.hotspotgate.app.core.Logx
 import com.hotspotgate.app.core.RootShell
+import com.hotspotgate.app.core.SystemBridge
+import com.hotspotgate.app.core.BridgeResult
 import com.hotspotgate.app.core.shellQuote
 import com.hotspotgate.app.data.HotspotConfig
+import com.hotspotgate.app.data.Band
 import com.hotspotgate.app.data.SecurityType
 
 /** AP 网卡的地址信息。 */
@@ -58,6 +61,29 @@ object HotspotController {
      */
     suspend fun start(config: HotspotConfig): HotspotActionResult {
         config.validate()?.let { return HotspotActionResult.Failure(it) }
+
+        // MIUI persistent SoftAP settings take precedence over cmd wifi arguments on chopin.
+        val security = when (config.security) {
+            SecurityType.OPEN -> 0
+            SecurityType.WPA2 -> 1
+            SecurityType.WPA3 -> 2
+            SecurityType.WPA3_TRANSITION -> 4
+        }
+        val band = when (config.band) {
+            Band.BAND_2G -> 1
+            Band.BAND_5G -> 2
+            Band.ANY -> 0
+        }
+        val request = org.json.JSONObject()
+            .put("ssid", config.ssid)
+            .put("password", if (config.security.needsPassword) config.password else "")
+            .put("security", security)
+            .put("band", band)
+            .toString()
+        val applied = SystemBridge.run("wifi-write", request)
+        if (applied is BridgeResult.Err) {
+            return HotspotActionResult.Failure("MIUI 拒绝应用热点设置: " + applied.reason)
+        }
 
         // 尽量让系统别在空闲时自动关掉热点；即便这里不生效，服务侧的保活轮询也会兜底。
         relaxAutoShutdown()
