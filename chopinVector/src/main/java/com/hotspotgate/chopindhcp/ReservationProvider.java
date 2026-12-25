@@ -3,7 +3,7 @@ package com.hotspotgate.chopindhcp;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
-import android.content.SharedPreferences;
+import android.os.IBinder;
 import android.content.UriMatcher;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
@@ -32,6 +32,7 @@ public final class ReservationProvider extends ContentProvider {
     public static final String EXTRA_FIRST_SEEN = "firstSeenAt";
 
     private static final String TABLE = "leases";
+    private volatile IBinder hook;
     private static final long AUTO_RETENTION_MS = 90L * 24 * 60 * 60 * 1000;
     private static final Pattern MAC = Pattern.compile("[0-9a-f]{2}(:[0-9a-f]{2}){5}");
     private static final UriMatcher MATCHER = new UriMatcher(UriMatcher.NO_MATCH);
@@ -93,8 +94,9 @@ public final class ReservationProvider extends ContentProvider {
                 return remove(normalizeMac(input.getString(EXTRA_MAC)));
             case "hookStarted":
                 requireSystemCaller();
-                requireContext().getSharedPreferences("hook-status", Context.MODE_PRIVATE)
-                        .edit().putLong("last_started", System.currentTimeMillis()).apply();
+                IBinder token = input.getBinder("token");
+                if (token == null) return error("需要 DHCP 服务令牌");
+                hook = token;
                 return status();
             case "status":
                 return status();
@@ -218,13 +220,10 @@ public final class ReservationProvider extends ContentProvider {
     }
 
     private Bundle status() {
-        SharedPreferences preferences = requireContext()
-                .getSharedPreferences("hook-status", Context.MODE_PRIVATE);
-        long started = preferences.getLong("last_started", 0L);
+        IBinder token = hook;
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
-        result.putBoolean("hookStarted", started > 0L);
-        result.putLong("hookStartedAt", started);
+        result.putBoolean("hookStarted", token != null && token.isBinderAlive());
         return result;
     }
 

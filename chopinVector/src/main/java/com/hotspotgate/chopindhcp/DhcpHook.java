@@ -2,6 +2,7 @@ package com.hotspotgate.chopindhcp;
 
 import android.content.Context;
 import android.net.MacAddress;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
@@ -24,6 +25,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 /** Extends Android 13's native DHCP allocator in MIUI's in-process NetworkStack. */
 public final class DhcpHook implements IXposedHookLoadPackage {
+    private static final Binder TOKEN = new Binder();
     private static final String TAG = "ChopinDhcp";
     private static final String NETWORKSTACK_PACKAGE = "com.android.networkstack.inprocess";
     private static final String TETHERING_PACKAGE = "com.android.networkstack.tethering.inprocess";
@@ -43,8 +45,9 @@ public final class DhcpHook implements IXposedHookLoadPackage {
             hookRequests(repository);
             hookCommits(repository);
             hookParameterUpdates(repository);
-            systemContext().getContentResolver().call(
-                    ReservationProvider.URI, "hookStarted", null, Bundle.EMPTY);
+            Bundle status = new Bundle();
+            status.putBinder("token", TOKEN);
+            systemContext().getContentResolver().call(ReservationProvider.URI, "hookStarted", null, status);
             log("Installed native DHCP reservation hooks in " + packageParam.packageName);
         } catch (Throwable error) {
             log("Hook installation failed safely: " + error);
