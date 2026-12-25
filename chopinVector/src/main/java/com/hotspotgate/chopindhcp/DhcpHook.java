@@ -1,21 +1,23 @@
 package com.hotspotgate.chopindhcp;
 
 import android.content.Context;
-import android.net.MacAddress;
+import android.net.IpPrefix;
+import android.net.LinkAddress;
 import android.os.Binder;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.util.Log;
+import android.util.SparseArray;
 
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.Inet4Address;
-import java.net.InetAddress;
-import java.util.List;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Set;
-import java.util.Map;
-import java.util.HashSet;
 import java.util.WeakHashMap;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -23,278 +25,233 @@ import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
-/** Extends Android 13's native DHCP allocator in MIUI's in-process NetworkStack. */
+/** Hooks are inert until an ap0 server with the expected gateway and pool has been seen. */
 public final class DhcpHook implements IXposedHookLoadPackage {
-    private static final Binder TOKEN = new Binder();
-    private static final String TAG = "ChopinDhcp";
-    private static final String NETWORKSTACK_PACKAGE = "com.android.networkstack.inprocess";
-    private static final String TETHERING_PACKAGE = "com.android.networkstack.tethering.inprocess";
-    private static final String REPOSITORY = "android.net.dhcp.DhcpLeaseRepository";
-    private static final long LEASE_SECONDS = 30L * 24 * 60 * 60;
-    private static final Map<Object, Set<Inet4Address>> NATIVE_RESERVED = new WeakHashMap<>();
+    private static final String STACK = "com.android.networkstack.inprocess";
+    private static final String TETHER = "com.android.networkstack.tethering.inprocess";
+    private static final Set<Class<?>> installed = Collections.newSetFromMap(new WeakHashMap<>());
 
-    @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam packageParam) {
-        if (TETHERING_PACKAGE.equals(packageParam.packageName)) {
-            hookLeaseTime(packageParam.classLoader);
-            return;
-        }
-        if (!NETWORKSTACK_PACKAGE.equals(packageParam.packageName)) return;
+    @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam pkg) {
+        if (!"chopin".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 33) return;
         try {
-            Class<?> repository = packageParam.classLoader.loadClass(REPOSITORY);
-            hookOffers(repository);
-            hookRequests(repository);
-            hookCommits(repository);
-            hookParameterUpdates(repository);
-            Bundle status = new Bundle();
-            status.putBinder("token", TOKEN);
-            systemContext().getContentResolver().call(ReservationProvider.URI, "hookStarted", null, status);
-            log("Installed native DHCP reservation hooks in " + packageParam.packageName);
-        } catch (Throwable error) {
-            log("Hook installation failed safely: " + error);
-        }
-    }
-
-    private static void hookOffers(Class<?> repository) {
-        for (Method method : repository.getDeclaredMethods()) {
-            if (!"getOffer".equals(method.getName()) || method.getParameterTypes().length != 5) continue;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        protectReservedAddresses(repository, param.thisObject);
-                    } catch (Throwable error) { log("Could not protect reserved addresses: " + error); }
-                }
-
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.hasThrowable()) return;
-                    try {
-                        MacAddress mac = (MacAddress) param.args[1];
-                        Reservation reservation = reservationFor(mac);
-                        if (reservation == null) return;
-                        Inet4Address target = parseAddress(reservation.ip);
-                        Object owner = leaseAt(repository, param.thisObject, target);
-                        if (owner != null && !mac.equals(hwAddr(owner))) {
-                            param.setThrowable(newDhcpException(repository, "OutOfAddressesException",
-                                    "Reserved address is leased to another client"));
-                            return;
+            if ("android".equals(pkg.packageName)) {
+                // MIUI starts both APKs inside system_server. The framework loader itself
+                // cannot see their classes. Wait for the package's real class loader.
+                Class<?> apk = pkg.classLoader.loadClass("android.app.LoadedApk");
+                Field name = LeasePolicy.field(apk, "mPackageName");
+                XposedBridge.hookMethod(LeasePolicy.method(apk, "getClassLoader"), new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                        if (param.getResult() instanceof ClassLoader) {
+                            install((String) name.get(param.thisObject), (ClassLoader) param.getResult());
                         }
-                        Object current = param.getResult();
-                        if (target.equals(netAddr(current))) return;
-                        long duration = ((Number) field(repository, "mLeaseTimeMs").get(param.thisObject)).longValue();
-                        int prefixLength = field(repository, "mPrefixLength").getInt(param.thisObject);
-                        Constructor<?> constructor = current.getClass().getConstructor(byte[].class,
-                                MacAddress.class, Inet4Address.class, int.class, long.class, String.class);
-                        param.setResult(constructor.newInstance(param.args[0], mac, target,
-                                prefixLength, SystemClock.elapsedRealtime() + duration, param.args[4]));
-                    } catch (Throwable error) { log("Reservation offer skipped safely: " + error); }
-                }
-            });
-        }
-    }
-
-    private static void hookRequests(Class<?> repository) {
-        for (Method method : repository.getDeclaredMethods()) {
-            if (!"requestLease".equals(method.getName()) || method.getParameterTypes().length != 7) continue;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-
-                @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    try {
-                        Reservation reservation = reservationFor((MacAddress) param.args[1]);
-                        if (reservation == null) return;
-                        Inet4Address target = parseAddress(reservation.ip);
-                        Object owner = leaseAt(repository, param.thisObject, target);
-                        if (owner != null && !((MacAddress) param.args[1]).equals(hwAddr(owner))) {
-                            param.setThrowable(newDhcpException(repository, "InvalidAddressException",
-                                    "Reserved address is leased to another client"));
-                            return;
-                        }
-                        Set<Inet4Address> guarded = guardedAddresses(repository, param.thisObject);
-                        Object currentLease = leaseForClient(repository, param.thisObject,
-                                (byte[]) param.args[0], (MacAddress) param.args[1]);
-                        if (currentLease != null && !target.equals(netAddr(currentLease))) {
-                            Method release = repository.getMethod("releaseLease", byte[].class,
-                                    MacAddress.class, Inet4Address.class);
-                            Object released = release.invoke(param.thisObject, param.args[0],
-                                    param.args[1], netAddr(currentLease));
-                            if (Boolean.FALSE.equals(released)) {
-                                throw new IllegalStateException("Could not move the existing lease to its reservation");
-                            }
-                        }
-                        guarded.remove(target);
-                        field(repository, "mReservedAddrs").set(param.thisObject, guarded);
-                        param.setObjectExtra("chopin.target", target);
-                        param.setObjectExtra("chopin.guarded", guarded);
-                        param.args[4] = target;
-                    } catch (Throwable error) { log("Reservation request skipped safely: " + error); }
-                }
-
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    Object guarded = param.getObjectExtra("chopin.guarded");
-                    Object target = param.getObjectExtra("chopin.target");
-                    if (guarded instanceof Set && target instanceof Inet4Address) {
-                        try { ((Set<Inet4Address>) guarded).add((Inet4Address) target); }
-                        catch (Throwable error) { log("Could not restore reservation guard: " + error); }
-                    }
-                }
-            });
-        }
-    }
-
-    private static void hookCommits(Class<?> repository) {
-        for (Method method : repository.getDeclaredMethods()) {
-            if (!"commitLease".equals(method.getName()) || method.getParameterTypes().length != 1) continue;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Object lease = param.args[0];
-                        Bundle input = new Bundle();
-                        input.putString(ReservationProvider.EXTRA_MAC, hwAddr(lease).toString());
-                        input.putString(ReservationProvider.EXTRA_IP, netAddr(lease).getHostAddress());
-                        String hostname = (String) lease.getClass().getMethod("getHostname").invoke(lease);
-                        input.putString(ReservationProvider.EXTRA_HOSTNAME, hostname == null ? "" : hostname);
-                        systemContext().getContentResolver()
-                                .call(ReservationProvider.URI, "learn", null, input);
-                    } catch (Throwable error) { log("Could not record committed DHCP lease: " + error); }
-                }
-            });
-        }
-    }
-
-    private static void protectReservedAddresses(Class<?> repository, Object instance) throws Exception {
-        field(repository, "mReservedAddrs").set(instance, guardedAddresses(repository, instance));
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void hookParameterUpdates(Class<?> repository) {
-        for (Method method : repository.getDeclaredMethods()) {
-            if (!"updateParams".equals(method.getName())) continue;
-            XposedBridge.hookMethod(method, new XC_MethodHook() {
-                @Override protected void afterHookedMethod(MethodHookParam param) {
-                    try {
-                        Set<Inet4Address> nativeReserved = new HashSet<>((Set<Inet4Address>)
-                                field(repository, "mReservedAddrs").get(param.thisObject));
-                        synchronized (NATIVE_RESERVED) {
-                            NATIVE_RESERVED.put(param.thisObject, nativeReserved);
-                        }
-                    } catch (Throwable error) { log("Could not refresh native DHCP exclusions: " + error); }
-                }
-            });
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Set<Inet4Address> guardedAddresses(Class<?> repository, Object instance) throws Exception {
-        Set<Inet4Address> nativeReserved;
-        synchronized (NATIVE_RESERVED) {
-            nativeReserved = NATIVE_RESERVED.get(instance);
-            if (nativeReserved == null) {
-                nativeReserved = new HashSet<>((Set<Inet4Address>)
-                        field(repository, "mReservedAddrs").get(instance));
-                NATIVE_RESERVED.put(instance, nativeReserved);
-            }
-        }
-        Set<Inet4Address> addresses = new HashSet<>(nativeReserved);
-        Bundle result = systemContext().getContentResolver()
-                .call(ReservationProvider.URI, "list", null, Bundle.EMPTY);
-        if (result == null) return addresses;
-        List<Bundle> rows = result.getParcelableArrayList(ReservationProvider.EXTRA_RESERVATIONS);
-        if (rows != null) for (Bundle row : rows)
-            addresses.add(parseAddress(row.getString(ReservationProvider.EXTRA_IP)));
-        return addresses;
-    }
-
-    private static void hookLeaseTime(ClassLoader loader) {
-        try {
-            Class<?> ipServer = loader.loadClass("android.net.ip.IpServer");
-            for (Method method : ipServer.getDeclaredMethods()) {
-                if (!"makeServingParams".equals(method.getName())) continue;
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            if (field(ipServer, "mInterfaceType").getInt(param.thisObject) != 0
-                                    || !"ap0".equals(field(ipServer, "mIfaceName").get(param.thisObject))) return;
-                            Field leaseTime = field(param.getResult().getClass(), "dhcpLeaseTimeSecs");
-                            leaseTime.setInt(param.getResult(), (int) LEASE_SECONDS);
-                        } catch (Throwable error) { log("30-day lease setting unavailable: " + error); }
                     }
                 });
+            } else {
+                install(pkg.packageName, pkg.classLoader);
             }
-        } catch (Throwable error) { log("DHCP lease-time hook unavailable: " + error); }
+        } catch (Throwable failure) {
+            Log.w("ChopinDhcp", "Cannot identify package loader", failure);
+        }
     }
 
-    private static Reservation reservationFor(MacAddress mac) {
+    private static synchronized void install(String name, ClassLoader loader) {
+        if (!STACK.equals(name) && !TETHER.equals(name)) return;
         try {
-            Bundle input = new Bundle();
-            input.putString(ReservationProvider.EXTRA_MAC, mac.toString());
-            Bundle result = systemContext().getContentResolver()
-                    .call(ReservationProvider.URI, "lookup", null, input);
-            if (result == null || !result.getBoolean("found")) return null;
-            return new Reservation(result.getString(ReservationProvider.EXTRA_IP));
-        } catch (Throwable error) { log("Reservation database unavailable: " + error); return null; }
-    }
-
-    private static Object leaseAt(Class<?> repository, Object instance, Inet4Address target) throws Exception {
-        List<?> leases = (List<?>) repository.getMethod("getCommittedLeases").invoke(instance);
-        for (Object lease : leases) if (target.equals(netAddr(lease))) return lease;
-        return null;
-    }
-
-    private static Object leaseForClient(Class<?> repository, Object instance,
-                                         byte[] clientId, MacAddress mac) throws Exception {
-        List<?> leases = (List<?>) repository.getMethod("getCommittedLeases").invoke(instance);
-        for (Object lease : leases) {
-            if ((boolean) lease.getClass().getMethod("matchesClient", byte[].class, MacAddress.class)
-                    .invoke(lease, clientId, mac)) return lease;
+            boolean stack = STACK.equals(name);
+            Class<?> type = loader.loadClass(stack ? "android.net.dhcp.DhcpServer"
+                    : "com.android.networkstack.tethering.PrivateAddressCoordinator");
+            if (!installed.add(type)) return;
+            if (stack) new ServerHooks(new LeasePolicy(loader)).install(type);
+            else hookGateway(loader, type);
+        } catch (Throwable failure) {
+            Log.w("ChopinDhcp", "Unsupported network stack", failure);
         }
-        return null;
     }
 
-    private static Inet4Address netAddr(Object lease) throws Exception {
-        return (Inet4Address) lease.getClass().getMethod("getNetAddr").invoke(lease);
+    private static void hookGateway(ClassLoader loader, Class<?> coordinator) throws Exception {
+        Class<?> ipServer = loader.loadClass("android.net.ip.IpServer");
+        Field iface = LeasePolicy.field(ipServer, "mIfaceName");
+        Field type = LeasePolicy.field(ipServer, "mInterfaceType");
+        Field cached = LeasePolicy.field(coordinator, "mCachedAddresses");
+        Method conflict = LeasePolicy.method(coordinator, "getConflictPrefix", IpPrefix.class);
+        Method allocate = LeasePolicy.method(coordinator, "requestDownstreamAddress", ipServer, boolean.class);
+        LinkAddress gateway = LinkAddress.class.getConstructor(String.class).newInstance("192.168.104.95/24");
+        IpPrefix prefix = new IpPrefix(LeasePolicy.ip(0), 24);
+        XposedBridge.hookMethod(allocate, new XC_MethodHook() {
+            @Override @SuppressWarnings("unchecked")
+            protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
+                Object server = param.args[0];
+                // false means Android is explicitly recovering from a conflict.
+                if (!Boolean.TRUE.equals(param.args[1]) || type.getInt(server) != 0
+                        || !"ap0".equals(iface.get(server))) return;
+                if (conflict.invoke(param.thisObject, prefix) == null) {
+                    SparseArray<LinkAddress> cache = (SparseArray<LinkAddress>) cached.get(param.thisObject);
+                    cache.put(0, gateway);
+                } else {
+                    param.args[1] = false;
+                }
+            }
+        });
     }
 
-    private static MacAddress hwAddr(Object lease) throws Exception {
-        return (MacAddress) lease.getClass().getMethod("getHwAddr").invoke(lease);
-    }
+    private static final class ServerHooks {
+        final LeasePolicy policy;
+        final ThreadLocal<Boolean> rapid = new ThreadLocal<>();
+        volatile Session session;
+        Handler io;
 
-    private static Inet4Address parseAddress(String value) throws Exception {
-        return (Inet4Address) InetAddress.getByName(value);
-    }
+        ServerHooks(LeasePolicy policy) { this.policy = policy; }
 
-    private static Exception newDhcpException(Class<?> repository, String simpleName, String message)
-            throws Exception {
-        for (Class<?> nested : repository.getDeclaredClasses()) {
-            if (!simpleName.equals(nested.getSimpleName())) continue;
-            Constructor<?> constructor = nested.getDeclaredConstructor(String.class);
-            constructor.setAccessible(true);
-            return (Exception) constructor.newInstance(message);
+        void install(Class<?> server) throws Exception {
+            Field iface = LeasePolicy.field(server, "mIfName");
+            Field repository = LeasePolicy.field(server, "mLeaseRepo");
+            Field context = LeasePolicy.field(server, "mContext");
+            Field params = LeasePolicy.field(server, "mServingParams");
+            Field gateway = LeasePolicy.field(params.getType(), "serverAddr");
+            Method stop = LeasePolicy.method(server, "stop", server.getClassLoader()
+                    .loadClass("android.net.INetworkStackStatusCallback"));
+            XposedBridge.hookMethod(policy.rapid, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) { rapid.set(true); }
+                @Override protected void afterHookedMethod(MethodHookParam p) { rapid.remove(); }
+            });
+            XC_MethodHook exchange = new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                    Session current = session;
+                    if (current == null || current.repo != p.thisObject || !policy.eligible(p.thisObject)) return;
+                    LeasePolicy.Table table = current.table;
+                    if (table == null || SystemClock.elapsedRealtime() - current.updated >= LeasePolicy.SNAPSHOT_TTL) return;
+                    LeasePolicy.Exchange call = policy.new Exchange(p.thisObject, (Method) p.method,
+                            p.args, table, Boolean.TRUE.equals(rapid.get()));
+                    if (call.rejection != null) {
+                        p.setThrowable(call.rejection);
+                        return;
+                    }
+                    try {
+                        call.begin();
+                        p.setObjectExtra("exchange", call);
+                    } catch (ReflectiveOperationException failure) {
+                        call.close();
+                        p.setThrowable(call.conflict());
+                    }
+                }
+
+                @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
+                    LeasePolicy.Exchange call = (LeasePolicy.Exchange) p.getObjectExtra("exchange");
+                    if (call == null) return;
+                    try {
+                        if (!p.hasThrowable()) p.setResult(call.finish(p.getResult()));
+                    } catch (ReflectiveOperationException | IllegalStateException failure) {
+                        p.setThrowable(call.conflict());
+                    } finally {
+                        call.close();
+                    }
+                }
+            };
+            XposedBridge.hookMethod(policy.offer, exchange);
+            XposedBridge.hookMethod(policy.request, exchange);
+            XC_MethodHook change = new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
+                    Session current = session;
+                    if (current == null || current.repo != p.thisObject || p.hasThrowable()
+                            || !policy.eligible(current.repo)) return;
+                    current.active = policy.active(current.repo);
+                    if (p.method.equals(policy.commit)) {
+                        Object lease = p.args[0];
+                        Bundle data = new Bundle();
+                        data.putString("mac", policy.hardware.get(lease).toString());
+                        data.putString("ip", ((Inet4Address) policy.address.get(lease)).getHostAddress());
+                        data.putString("hostname", (String) policy.hostname.get(lease));
+                        io.post(() -> current.call("learn", data));
+                    }
+                    io.post(current);
+                }
+            };
+            XposedBridge.hookMethod(policy.commit, change);
+            XposedBridge.hookMethod(policy.release, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam p) throws Throwable {
+                    Session current = session;
+                    if (current == null || current.repo != p.thisObject || !policy.eligible(current.repo)
+                            || current.table == null || SystemClock.elapsedRealtime() - current.updated >= LeasePolicy.SNAPSHOT_TTL) return;
+                    for (Object lease : (java.util.List<?>) policy.leases.invoke(current.repo)) {
+                        if (!policy.address.get(lease).equals(p.args[2])) continue;
+                        if (policy.hardware.get(lease).equals(p.args[1])) p.args[0] = policy.clientId.get(lease);
+                        else p.setResult(false);
+                        break;
+                    }
+                }
+            });
+            XposedBridge.hookMethod(policy.release, change);
+            XposedBridge.hookMethod(stop, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
+                    Session current = session;
+                    if (current != null && current.repo == repository.get(p.thisObject)) {
+                        session = null;
+                        io.post(() -> current.call("detach", current.token()));
+                    }
+                }
+            });
+            XposedBridge.hookAllConstructors(server, new XC_MethodHook() {
+                @Override protected void afterHookedMethod(MethodHookParam p) throws Throwable {
+                    if (p.hasThrowable() || !"ap0".equals(iface.get(p.thisObject))) return;
+                    Object repo = repository.get(p.thisObject);
+                    LinkAddress link = (LinkAddress) gateway.get(params.get(p.thisObject));
+                    if (link.getPrefixLength() != 24 || !LeasePolicy.ip(95).equals(link.getAddress())
+                            || !policy.eligible(repo)) return;
+                    synchronized (ServerHooks.this) {
+                        if (session != null && session.repo == repo) return;
+                        if (io == null) {
+                            HandlerThread worker = new HandlerThread("ChopinDhcp");
+                            worker.start();
+                            io = new Handler(worker.getLooper());
+                        }
+                        session = new Session(repo, (Context) context.get(p.thisObject));
+                        io.post(session);
+                    }
+                }
+            });
         }
-        throw new ClassNotFoundException(simpleName);
-    }
 
-    private static Field field(Class<?> type, String name) throws Exception {
-        for (Class<?> current = type; current != null; current = current.getSuperclass()) {
-            try { Field result = current.getDeclaredField(name); result.setAccessible(true); return result; }
-            catch (NoSuchFieldException ignored) { }
+        private final class Session implements Runnable {
+            final Object repo;
+            final Context context;
+            final Binder lifetime = new Binder();
+            volatile Bundle active = Bundle.EMPTY;
+            volatile LeasePolicy.Table table;
+            volatile long updated;
+
+            Session(Object repo, Context context) {
+                this.repo = repo;
+                this.context = context;
+            }
+
+            Bundle token() {
+                Bundle data = new Bundle();
+                data.putBinder("token", lifetime);
+                return data;
+            }
+
+            Bundle call(String operation, Bundle data) {
+                try {
+                    return context.getContentResolver().call(ReservationProvider.URI, operation, null, data);
+                } catch (RuntimeException error) {
+                    Log.w("ChopinDhcp", "Provider unavailable", error);
+                    return null;
+                }
+            }
+
+            @Override public void run() {
+                io.removeCallbacks(this);
+                if (session != this) return;
+                Bundle data = token();
+                data.putBundle("active", active);
+                Bundle result = call("snapshot", data);
+                ArrayList<Bundle> rows = result == null ? null : result.getParcelableArrayList("reservations");
+                if (rows != null && result.getBoolean("ok")) {
+                    table = new LeasePolicy.Table(rows);
+                    updated = SystemClock.elapsedRealtime();
+                }
+                if (session == this) io.postDelayed(this, 60_000);
+            }
         }
-        throw new NoSuchFieldException(name);
-    }
-
-    private static Context systemContext() throws Exception {
-        Object app = Class.forName("android.app.AppGlobals")
-                .getMethod("getInitialApplication").invoke(null);
-        if (app instanceof Context) return (Context) app;
-        Object thread = Class.forName("android.app.ActivityThread")
-                .getMethod("currentActivityThread").invoke(null);
-        return (Context) thread.getClass().getMethod("getSystemContext").invoke(thread);
-    }
-
-    private static void log(String message) {
-        Log.i(TAG, message);
-        XposedBridge.log(TAG + ": " + message);
-    }
-
-    private static final class Reservation {
-        final String ip;
-        Reservation(String ip) { this.ip = ip; }
     }
 }
