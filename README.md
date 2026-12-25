@@ -23,6 +23,12 @@ HotspotGate 把这五件事补齐：保活轮询顶掉空闲超时；靠 mDNS / 
 
 需求见 [docs/requirements.md](docs/requirements.md)。
 
+## Redmi Note 10 Pro · MIUI 14 DHCP 地址保留预览
+
+`chopinVector/` 是面向 Redmi Note 10 Pro（chopin）、MIUI 14 / Android 13 的 Vector 模块。它扩展 Android 原生 DHCP 地址分配器，DHCP 应答仍由 NetworkStack 负责。模块设置页可管理 MAC 与 IPv4 地址保留，热点网段固定为 `192.168.104.0/24`。当前配置依赖 SoftApHelper 将 Wi-Fi 网关保持在 `192.168.104.95`。
+
+这是实验预览版。APK 已构建并安装，但手机上的 Vector Hook 尚未启用。启用需要 Vector 重新加载相关 Android 进程，所以 DHCP 分配、续租和重连还没有在手机上验证。当前地址保留需要在模块设置页管理，HotspotGate 的 Android 和 Web 设备详情页还没有接入此功能。安装及验证状态见 [模块说明](chopinVector/README.md)。
+
 ---
 
 ## 长什么样

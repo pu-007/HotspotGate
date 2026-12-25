@@ -20,4 +20,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HotspotGate"
-include(":app")
+include(":app", ":chopinVector")
