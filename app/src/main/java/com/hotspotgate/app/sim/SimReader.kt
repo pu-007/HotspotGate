@@ -165,7 +165,7 @@ object SimReader {
         // 整行取出交给 Kotlin 解析。别在这里用 {n,m} 截断——Android 自带的 toybox grep
         // 不支持大范围重复计数，会直接报 invalid repetition count 然后整条命令失败。
         // 匹配的行只有几条，多传几 KB 无所谓。
-        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal:|SubscriptionInfo:'; ")
+        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal:|SubscriptionInfo:|\\{id='; ")
         append("echo $SECTION_REGISTRY; ")
         append("dumpsys telephony.registry 2>/dev/null | grep -E 'Phone Id=|mSignalStrength=|mTelephonyDisplayInfo=' | head -40; ")
         append("echo $SECTION_SETTINGS; ")
@@ -200,7 +200,10 @@ object SimReader {
 
     private fun parseSubscriptions(lines: List<String>): List<ParsedSub> =
         lines.mapNotNull { line ->
-            if (!line.contains("SubscriptionInfoInternal:") && !line.contains("SubscriptionInfo:")) {
+            if (!line.contains("SubscriptionInfoInternal:") &&
+                !line.contains("SubscriptionInfo:") &&
+                !line.contains("{id=")
+            ) {
                 return@mapNotNull null
             }
             val subId = SUB_ID_REGEX.find(line)?.groupValues?.get(1)?.toIntOrNull()
