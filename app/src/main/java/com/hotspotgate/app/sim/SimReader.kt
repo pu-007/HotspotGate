@@ -88,9 +88,11 @@ object SimReader {
     private const val SECTION_SETTINGS = "@@SET"
 
     /** `id=1 ... simSlotIndex=0 ... displayName=CARD 1 carrierName=中国广电` */
-    private val SUB_REGEX = Regex(
-        """id=(\d+).*?simSlotIndex=(-?\d+).*?displayName=(.*?) carrierName=(.*?) isOpportunistic"""
-    )
+    /** MIUI 和 AOSP 的订阅信息字段顺序、末尾字段并不完全一致。 */
+    private val SUB_ID_REGEX = Regex("""(?:^|\s)id=(\d+)(?:\s|$)""")
+    private val SLOT_REGEX = Regex("""(?:^|\s)simSlotIndex=(-?\d+)(?:\s|$)""")
+    private val DISPLAY_NAME_REGEX = Regex("""(?:^|\s)displayName=(.*?)(?=\s+\w+=|$)""")
+    private val CARRIER_NAME_REGEX = Regex("""(?:^|\s)carrierName=(.*?)(?=\s+\w+=|$)""")
     private val DEFAULT_DATA_REGEX = Regex("""defaultDataSubId=(-?\d+)""")
     private val PHONE_ID_REGEX = Regex("""Phone Id=(\d+)""")
     private val PRIMARY_REGEX = Regex("""primary=CellSignalStrength(\w+)""")
@@ -163,7 +165,7 @@ object SimReader {
         // 整行取出交给 Kotlin 解析。别在这里用 {n,m} 截断——Android 自带的 toybox grep
         // 不支持大范围重复计数，会直接报 invalid repetition count 然后整条命令失败。
         // 匹配的行只有几条，多传几 KB 无所谓。
-        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal: id=' | head -6; ")
+        append("dumpsys isub 2>/dev/null | grep -E 'defaultDataSubId=|SubscriptionInfoInternal:|SubscriptionInfo:'; ")
         append("echo $SECTION_REGISTRY; ")
         append("dumpsys telephony.registry 2>/dev/null | grep -E 'Phone Id=|mSignalStrength=|mTelephonyDisplayInfo=' | head -40; ")
         append("echo $SECTION_SETTINGS; ")
@@ -198,12 +200,18 @@ object SimReader {
 
     private fun parseSubscriptions(lines: List<String>): List<ParsedSub> =
         lines.mapNotNull { line ->
-            val match = SUB_REGEX.find(line) ?: return@mapNotNull null
+            if (!line.contains("SubscriptionInfoInternal:") && !line.contains("SubscriptionInfo:")) {
+                return@mapNotNull null
+            }
+            val subId = SUB_ID_REGEX.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                ?: return@mapNotNull null
+            val slotIndex = SLOT_REGEX.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                ?: return@mapNotNull null
             ParsedSub(
-                subId = match.groupValues[1].toIntOrNull() ?: return@mapNotNull null,
-                slotIndex = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null,
-                displayName = match.groupValues[3].trim(),
-                carrierName = match.groupValues[4].trim(),
+                subId = subId,
+                slotIndex = slotIndex,
+                displayName = DISPLAY_NAME_REGEX.find(line)?.groupValues?.get(1)?.trim().orEmpty(),
+                carrierName = CARRIER_NAME_REGEX.find(line)?.groupValues?.get(1)?.trim().orEmpty(),
                 allowedMask = ALLOWED_MASK_REGEX.find(line)
                     ?.groupValues?.get(1)?.toLongOrNull() ?: 0L,
                 mcc = MCC_REGEX.find(line)?.groupValues?.get(1),
