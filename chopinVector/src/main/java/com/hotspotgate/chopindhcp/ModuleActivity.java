@@ -44,7 +44,13 @@ public final class ModuleActivity extends Activity {
         page.addView(message, matchWrap());
         reservations = new TextView(this);
         page.addView(reservations, matchWrap());
-        setContentView(page);
+        android.widget.ScrollView scroll = new android.widget.ScrollView(this);
+        scroll.addView(page);
+        setContentView(scroll);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
         refresh();
     }
 
@@ -77,7 +83,8 @@ public final class ModuleActivity extends Activity {
             Bundle result = getContentResolver().call(ReservationProvider.URI, "list", null, Bundle.EMPTY);
             StringBuilder text = new StringBuilder("设备地址保留");
             java.util.ArrayList<Bundle> rows = result == null ? null : result.getParcelableArrayList(ReservationProvider.EXTRA_RESERVATIONS);
-            if (rows != null) for (Bundle row : rows) text.append(System.lineSeparator()).append(row.getString(ReservationProvider.EXTRA_IP)).append("  ").append(row.getString(ReservationProvider.EXTRA_MAC));
+            if (rows != null) for (Bundle row : rows) text.append(System.lineSeparator()).append(row.getString(ReservationProvider.EXTRA_IP)).append("  ").append(row.getString(ReservationProvider.EXTRA_MAC))
+                    .append(row.getBoolean(ReservationProvider.EXTRA_MANUAL) ? "  手动" : "  自动");
             reservations.setText(text);
         } catch (RuntimeException error) { status.setText("地址保留服务不可用：" + error.getMessage()); }
     }

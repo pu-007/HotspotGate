@@ -474,11 +474,15 @@ private fun DhcpReservationEditor(
             )
             else -> {
                 Text(
-                            if (state.hookLoaded) {
-                                state.ip?.let { "Hook 已加载，当前固定为 $it" } ?: "Hook 已加载，尚未固定地址。"
-                            } else {
-                                "Hook 尚未加载。地址可先保存，Vector 启用并重新加载进程后才会生效。"
-                            },
+                    buildString {
+                        if (state.ip == null) append("尚未保留地址。")
+                        else append((if (state.manual) "手动保留 " else "自动保留 ") + state.ip + "。")
+                        when {
+                            !state.hookLoaded -> append("模块尚未连接热点，设置可先保存。")
+                            state.activeIp == null -> append("暂未检测到有效租约。")
+                            else -> append("当前租约 " + state.activeIp + "。")
+                        }
+                    },
                     style = HgTheme.type.caption,
                     color = colors.text3,
                 )

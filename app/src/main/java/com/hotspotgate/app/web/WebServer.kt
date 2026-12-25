@@ -292,6 +292,7 @@ class WebServer(
                             .put("hookLoaded", result.hookLoaded)
                             .put("ip", result.ip ?: JSONObject.NULL)
                             .put("manual", result.manual)
+                            .put("activeIp", result.activeIp ?: JSONObject.NULL)
                             .put("error", result.error ?: JSONObject.NULL)
                             .toString(),
                     )

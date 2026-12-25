@@ -410,6 +410,7 @@ export const setDeviceTags = (mac: string, tags: string[]) =>
 export const setDeviceGroup = (mac: string, group: string | null) =>
   postJson(`/api/devices/${encodeURIComponent(mac)}/group`, { group })
 export interface DhcpReservation {
+  activeIp?: string | null
   available: boolean
   hookLoaded: boolean
   ip: string | null

@@ -134,7 +134,7 @@ function DeviceDetail({
     try {
       await setDhcpReservation(device.mac, ip)
       await refreshReservation()
-      toast(ip ? '已固定到 ' + ip : '已取消固定 IP')
+      toast(ip ? '已保存地址保留 ' + ip : '已取消固定 IP')
     } catch (error) {
       fail(error, 'DHCP 地址保留保存失败')
     } finally {
@@ -273,9 +273,12 @@ function DeviceDetail({
           ) : (
             <div className="space-y-3">
               <p className="text-callout text-text-3">
-                {reservationState.hookLoaded
-                  ? reservationState.ip ? 'Hook 已加载，当前固定为 ' + reservationState.ip : 'Hook 已加载，尚未固定地址。'
-                  : 'Hook 尚未加载。地址可先保存，Vector 启用并重新加载进程后才会生效。'}
+                {reservationState.ip
+                  ? (reservationState.manual ? '手动保留 ' : '自动保留 ') + reservationState.ip + '。'
+                  : '尚未保留地址。'}
+                {!reservationState.hookLoaded
+                  ? '模块尚未连接热点，设置可先保存。'
+                  : reservationState.activeIp ? '当前租约 ' + reservationState.activeIp + '。' : '暂未检测到有效租约。'}
               </p>
               <label htmlFor="device-reservation-ip" className="block text-[13px] font-medium text-text-2">固定 IPv4 地址</label>
               <Input
