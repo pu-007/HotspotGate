@@ -56,7 +56,7 @@ class SimTrafficTracker(context: Context) {
 
             // 接口重连或应用重启后第一次见到它，都不能把累计值当成增量
             val delta = when {
-                last == null -> 0L
+                last == null || last.subId != binding.subId -> 0L
                 current.rx < last.lastRx || current.tx < last.lastTx -> {
                     // 计数器归零说明接口被重建了，这一轮就从新基线重新开始算
                     Logx.d("接口 ${binding.iface} 计数归零，重设基线")
@@ -129,7 +129,7 @@ class SimTrafficTracker(context: Context) {
 
         val result = RootShell.slow.exec(
             // 同样不能用 {n,m}，toybox grep 不支持；整行取出在 Kotlin 里解析
-            "dumpsys netstats 2>/dev/null | grep -E 'iface=rmnet' | head -20",
+            "dumpsys netstats 2>/dev/null | sed -n '/^Active interfaces:/,/^Active UID interfaces:/p' | grep -E 'iface=(rmnet|ccmni)' || true",
             timeoutMs = 15_000,
         )
         if (!result.ok) return
@@ -145,9 +145,9 @@ class SimTrafficTracker(context: Context) {
             // 只算计费接口：metered=false 的那条一般是 IMS 专用 APN，不产生话费
             .filter { it.metered && it.subId >= 0 }
 
-        if (parsed.isNotEmpty()) {
+        bindingsRefreshedAt = now
+        if (parsed != bindings) {
             bindings = parsed
-            bindingsRefreshedAt = now
             Logx.d("移动接口绑定：${parsed.joinToString { "${it.iface}->sub${it.subId}" }}")
         }
     }
