@@ -1,20 +1,25 @@
-## Device target
+# HotspotGate DHCP 保留 · chopin
 
-This preview targets the Redmi Note 10 Pro (chopin), MIUI 14 V14.0.8.0.TKPCNXM, Android 13. It hooks the Android 13 `DhcpLeaseRepository` loaded by `com.android.networkstack.inprocess` and the Wi-Fi `IpServer` in `com.android.networkstack.tethering.inprocess`. DHCP replies and lease reporting remain owned by Android NetworkStack.
+适配 Redmi Note 10 Pro，MIUI V14.0.8.0.TKPCNXM，Android 13。模块在 Vector 中运行，Android NetworkStack 继续负责 DHCP 应答和租约通知。
 
-The current hotspot subnet is `192.168.104.0/24`, with gateway `192.168.104.95` on `ap0`. SoftApHelper is responsible for keeping that gateway stable. This module does not itself assign the gateway address.
+## 安装与使用
 
-## Install
+1. 从 [GitHub 预览版](https://github.com/pu-007/HotspotGate/releases/tag/v2.5.0-chopin-preview) 安装同一版本发布的两个 APK。在 Vector 中打开一次「HotspotGate DHCP 保留」设置页。若首次访问显示模块不可用，先打开设置页再重试。
+2. 在 Vector 启用模块，选择系统框架（`android`）、`com.android.networkstack.inprocess` 和 `com.android.networkstack.tethering.inprocess`。这台手机将两个服务加载到 `system_server`。等到可以中断热点时重启手机，使新代码加载。依赖当前热点上网时请推迟这一步。
+3. 启动热点，确认网关为 `192.168.104.95/24`，模块页显示已加载。网段与上游冲突时 Android 可以改用其他网段，模块会跳过该地址池。
+4. 在 Android 或 Web 的设备详情保存固定 IPv4，也可在模块页输入 MAC 和 IP。可用范围为 `192.168.104.1–254`，跳过网关 `.95`。为同一个 SSID 保持相同 MAC。每次连接都随机更换 MAC 会被识别成不同设备。
+5. 等待最多一次正常同步周期（60 秒），再让测试客户端释放旧租约并重连。对照客户端 IPv4 和设备详情中的当前租约。已在线设备可继续续用原地址，快速提交也优先保留现有租约。若目标被占用或已被拒绝，系统可临时分配其他地址。
 
-1. Install the APK attached to the HotspotGate preview release.
-2. Enable HotspotGate DHCP 保留 in Vector and include both NetworkStack in-process packages in scope.
-3. Open the module settings activity and save a MAC address with an unused IP in `192.168.104.0/24`. Avoid the gateway `.95`, network `.0`, and broadcast `.255` addresses.
-4. Vector must reload the affected processes before the hook runs. A full phone reboot is the predictable activation method. Do not reload NetworkStack while depending on this hotspot.
+## 地址策略
 
-Reservations can be managed in the module settings activity, the HotspotGate Android app, or its Web device details. The main app reads and writes the module provider when the module is installed.
+- App 首次成功导入时优先采用在线设备，再按最近出现时间导入 90 天内的历史地址，保留已有映射。后续删除记录不会触发重复导入。新的 DHCP 提交可以重新学习自动记录。
+- 新设备优先使用 `.128–.220`，满时回到系统可用池。手动记录长期保留，自动记录按最后一次学习时间保留 90 天。目标租期为 30 天。
+- 数据保存在模块自己的数据库。配置读取在独立线程完成。快照缺失或过期时由原生分配器处理请求。模块状态反映服务最近是否同步，当前租约反映最近上报的地址。
 
-## Preview status
+## 验证范围
 
-The module APK and HotspotGate debug APK build successfully. Both APKs installed without changing the hotspot. The live interface remained `ap0` at `192.168.104.95/24` after installation. The DHCP hooks have not been enabled or invoked on-device. Static offers, DHCPREQUEST, conflict handling, renewal, automatic lease learning and 30-day lease duration remain unverified on the target phone.
+在目标手机上分别加载系统 NetworkStack 和 Tethering APK，核对了所需反射字段及方法。在独立的原生 DhcpLeaseRepository 中测试了 OFFER、REQUEST、续租、INIT-REBOOT、快速提交路径的旧地址保护、客户端 ID 变化、目标占用、拒绝地址、地址池耗尽、主机名和 30 天到期时间。测试还检查了调用结束后原生参数恢复。
 
-The Vector hook currently guards reservation addresses in Android's allocator, directs an offer and request to the selected reservation, and records committed leases in the module database. It should be treated as experimental until those paths have been activated and verified with a second client or a controlled reconnect.
+隔离测试包验证了同签名客户端访问、冲突拒绝、首次导入和删除后防止重复导入。线上 Vector 作用域加载、系统选择网关、正式 APK 之间的访问、实际 DHCP 报文和客户端跨热点重启保持地址仍待维护窗口验证。
+
+需要回退时，在 Vector 禁用该模块，待可以中断热点时重启手机。
