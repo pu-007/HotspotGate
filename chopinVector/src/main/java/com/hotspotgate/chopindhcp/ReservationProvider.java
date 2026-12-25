@@ -4,7 +4,7 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.os.IBinder;
-import android.content.UriMatcher;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
@@ -13,8 +13,8 @@ import android.os.Binder;
 import android.os.Bundle;
 import android.os.Process;
 
-import java.net.Inet4Address;
-import java.net.InetAddress;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.regex.Pattern;
@@ -33,28 +33,32 @@ public final class ReservationProvider extends ContentProvider {
 
     private static final String TABLE = "leases";
     private volatile IBinder hook;
+    private long lastSnapshot;
+    private boolean attached() {
+        return hook != null && hook.isBinderAlive()
+                && android.os.SystemClock.elapsedRealtime() - lastSnapshot < 180_000L;
+    }
     private static final long AUTO_RETENTION_MS = 90L * 24 * 60 * 60 * 1000;
     private static final Pattern MAC = Pattern.compile("[0-9a-f]{2}(:[0-9a-f]{2}){5}");
-    private static final UriMatcher MATCHER = new UriMatcher(UriMatcher.NO_MATCH);
     private Database database;
+    private final Map<String, String> occupants = new HashMap<>();
 
-    static {
-        MATCHER.addURI("com.hotspotgate.chopindhcp.reservations", "leases", 1);
-    }
-
-    @Override
-    public boolean onCreate() {
-        database = new Database(providerContext());
+    @Override public boolean onCreate() {
+        Context context = providerContext();
+        Context storage = context.createDeviceProtectedStorageContext();
+        // Preview 1.0 stored the database in credential-protected storage.
+        if (context.getSystemService(android.os.UserManager.class).isUserUnlocked()
+                && context.getDatabasePath("chopin-dhcp.db").exists()
+                && !storage.getDatabasePath("chopin-dhcp.db").exists()) {
+            if (!storage.moveDatabaseFrom(context, "chopin-dhcp.db")) return false;
+        }
+        database = new Database(storage);
         return true;
     }
 
-    @Override
-    public Cursor query(Uri uri, String[] projection, String selection,
-                        String[] selectionArgs, String sortOrder) {
-        if (MATCHER.match(uri) != 1 || !isTrustedCaller()) return null;
-        purgeExpiredAutomaticLeases();
-        return database.getReadableDatabase().query(TABLE, projection, selection,
-                selectionArgs, null, null, sortOrder);
+    @Override public Cursor query(Uri uri, String[] projection, String selection,
+                                  String[] selectionArgs, String sortOrder) {
+        return null;
     }
 
     @Override
@@ -77,32 +81,79 @@ public final class ReservationProvider extends ContentProvider {
         throw new UnsupportedOperationException("Use call() to update reservations");
     }
 
-    @Override
-    public Bundle call(String method, String arg, Bundle extras) {
+    @Override public synchronized Bundle call(String method, String arg, Bundle extras) {
         if (!isTrustedCaller()) return error("调用方不受信任");
         Bundle input = extras == null ? Bundle.EMPTY : extras;
-        switch (method) {
-            case "list":
-                return list();
-            case "lookup":
-                return lookup(normalizeMac(input.getString(EXTRA_MAC)));
-            case "reserve":
-                return reserve(input);
-            case "learn":
-                return learn(input);
-            case "remove":
-                return remove(normalizeMac(input.getString(EXTRA_MAC)));
-            case "hookStarted":
-                requireSystemCaller();
-                IBinder token = input.getBinder("token");
-                if (token == null) return error("需要 DHCP 服务令牌");
-                hook = token;
-                return status();
-            case "status":
-                return status();
-            default:
-                return error("未知操作");
+        if ("status".equals(method)) return status();
+        if ("detach".equals(method)) {
+            requireSystemCaller();
+            if (hook == input.getBinder("token")) hook = null;
+            return status();
         }
+        if ("snapshot".equals(method)) {
+            requireSystemCaller();
+            IBinder token = input.getBinder("token");
+            if (token == null) return error("缺少 DHCP 服务令牌");
+            hook = token;
+            lastSnapshot = android.os.SystemClock.elapsedRealtime();
+            Bundle active = input.getBundle("active");
+            occupants.clear();
+            if (active != null) {
+                for (String ip : active.keySet()) occupants.put(ip, active.getString(ip));
+            }
+            return list();
+        }
+        String mac = normalizeMac(input.getString(EXTRA_MAC, arg));
+        switch (method) {
+            case "list": return list();
+            case "lookup": return lookup(mac);
+            case "reserve": return reserve(input, mac);
+            case "learn":
+                requireSystemCaller();
+                return learn(input, mac);
+            case "import": return importRecent(input);
+            case "remove": return remove(mac);
+            default: return error("未知操作");
+        }
+    }
+
+    private Bundle importRecent(Bundle input) {
+        ArrayList<Bundle> rows = input.getParcelableArrayList(EXTRA_RESERVATIONS);
+        if (rows == null || rows.size() > 254) return error("设备档案格式错误");
+        SQLiteDatabase db = database.getWritableDatabase();
+        db.beginTransaction();
+        try {
+            purgeExpiredAutomaticLeases();
+            long now = System.currentTimeMillis();
+            int count = 0;
+            // HotspotGate sends online clients first, then profiles ordered by last sighting.
+            for (Bundle row : rows) {
+                String mac = normalizeMac(row.getString(EXTRA_MAC));
+                String ip = row.getString(EXTRA_IP);
+                long seen = row.getLong(EXTRA_LAST_SEEN);
+                if (mac == null || !isUsableIp(ip) || seen < now - AUTO_RETENTION_MS
+                        || seen > now || occupiedByOther(ip, mac)) continue;
+                ContentValues values = new ContentValues();
+                values.put("mac", mac);
+                values.put("ip", ip);
+                values.put("manual", 0);
+                values.put("first_seen", seen);
+                values.put("last_seen", seen);
+                if (db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1) count++;
+            }
+            db.setTransactionSuccessful();
+            Bundle result = new Bundle();
+            result.putBoolean("ok", true);
+            result.putInt("imported", count);
+            return result;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    private boolean occupiedByOther(String ip, String mac) {
+        return attached() && occupants.containsKey(ip)
+                && !mac.equals(occupants.get(ip));
     }
 
     private Bundle list() {
@@ -135,10 +186,10 @@ public final class ReservationProvider extends ContentProvider {
         return result;
     }
 
-    private Bundle reserve(Bundle input) {
-        String mac = normalizeMac(input.getString(EXTRA_MAC));
+    private Bundle reserve(Bundle input, String mac) {
         String ip = input.getString(EXTRA_IP, "").trim();
         if (mac == null || !isUsableIp(ip)) return error("MAC 或 IPv4 地址无效");
+        if (occupiedByOther(ip, mac)) return error("该地址已有其他设备的有效租约");
         long now = System.currentTimeMillis();
         ContentValues values = new ContentValues();
         values.put("mac", mac);
@@ -150,8 +201,7 @@ public final class ReservationProvider extends ContentProvider {
         return write(values);
     }
 
-    private Bundle learn(Bundle input) {
-        String mac = normalizeMac(input.getString(EXTRA_MAC));
+    private Bundle learn(Bundle input, String mac) {
         String ip = input.getString(EXTRA_IP, "").trim();
         if (mac == null || !isUsableIp(ip)) return error("MAC 或 IPv4 地址无效");
         long now = System.currentTimeMillis();
@@ -159,6 +209,7 @@ public final class ReservationProvider extends ContentProvider {
         SQLiteDatabase db = database.getWritableDatabase();
         db.beginTransaction();
         try {
+            purgeExpiredAutomaticLeases();
             Bundle existing = lookupInTransaction(db, mac);
             if (existing != null) {
                 ContentValues update = new ContentValues();
@@ -166,6 +217,7 @@ public final class ReservationProvider extends ContentProvider {
                 if (!hostname.isEmpty()) update.put("hostname", hostname);
                 db.update(TABLE, update, "mac = ?", new String[]{mac});
                 db.setTransactionSuccessful();
+                existing.putBoolean("ok", true);
                 return existing;
             }
             ContentValues values = new ContentValues();
@@ -194,12 +246,16 @@ public final class ReservationProvider extends ContentProvider {
         String ip = values.getAsString("ip");
         db.beginTransaction();
         try {
+            purgeExpiredAutomaticLeases();
             try (Cursor conflict = db.query(TABLE, new String[]{"mac"}, "ip = ? AND mac != ?",
                     new String[]{ip, mac}, null, null, null)) {
                 if (conflict.moveToFirst()) return error("这个地址已经被另一台设备保留");
             }
             Bundle current = lookupInTransaction(db, mac);
-            if (current != null) values.put("first_seen", current.getLong(EXTRA_FIRST_SEEN));
+            if (current != null) {
+                values.put("first_seen", current.getLong(EXTRA_FIRST_SEEN));
+                if (values.getAsString("hostname").isEmpty()) values.put("hostname", current.getString(EXTRA_HOSTNAME));
+            }
             long row = db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE);
             if (row == -1) return error("保存 DHCP 保留失败");
             db.setTransactionSuccessful();
@@ -220,10 +276,9 @@ public final class ReservationProvider extends ContentProvider {
     }
 
     private Bundle status() {
-        IBinder token = hook;
         Bundle result = new Bundle();
         result.putBoolean("ok", true);
-        result.putBoolean("hookStarted", token != null && token.isBinderAlive());
+        result.putBoolean("hookStarted", attached());
         return result;
     }
 
@@ -266,7 +321,10 @@ public final class ReservationProvider extends ContentProvider {
     private boolean isTrustedCaller() {
         int uid = Binder.getCallingUid();
         if (uid == Process.SYSTEM_UID || uid == Process.ROOT_UID) return true;
-        String[] packages = providerContext().getPackageManager().getPackagesForUid(uid);
+        if (uid == Process.myUid()) return true;
+        PackageManager pm = providerContext().getPackageManager();
+        if (pm.checkSignatures(uid, Process.myUid()) != PackageManager.SIGNATURE_MATCH) return false;
+        String[] packages = pm.getPackagesForUid(uid);
         if (packages == null) return false;
         for (String name : packages) {
             if ("com.hotspotgate.app".equals(name)
@@ -291,25 +349,14 @@ public final class ReservationProvider extends ContentProvider {
     private static String normalizeMac(String value) {
         if (value == null) return null;
         String mac = value.toLowerCase(Locale.ROOT);
-        return MAC.matcher(mac).matches() ? mac : null;
+        if (!MAC.matcher(mac).matches() || "00:00:00:00:00:00".equals(mac)) return null;
+        return (Integer.parseInt(mac.substring(0, 2), 16) & 1) == 0 ? mac : null;
     }
 
-    private static boolean isUsableIp(String value) {
-        if (value == null) return false;
-        String[] octets = value.split("[.]", -1);
-        if (octets.length != 4) return false;
-        try {
-            int[] parts = new int[4];
-            for (int index = 0; index < parts.length; index++) {
-                if (octets[index].isEmpty() || (octets[index].length() > 1 && octets[index].charAt(0) == '0')) return false;
-                parts[index] = Integer.parseInt(octets[index]);
-                if (parts[index] < 0 || parts[index] > 255) return false;
-            }
-            return parts[0] == 192 && parts[1] == 168 && parts[2] == 104
-                    && parts[3] > 0 && parts[3] < 255 && parts[3] != 95;
-        } catch (NumberFormatException ignored) {
-            return false;
-        }
+    static boolean isUsableIp(String value) {
+        if (value == null || !value.matches("192[.]168[.]104[.][1-9][0-9]{0,2}")) return false;
+        int host = Integer.parseInt(value.substring(value.lastIndexOf('.') + 1));
+        return host <= 254 && host != 95;
     }
 
     private static Bundle error(String message) {

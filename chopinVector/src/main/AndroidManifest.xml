@@ -1,11 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <queries>
-        <package android:name="com.android.networkstack.inprocess" />
-        <package android:name="com.android.networkstack.tethering.inprocess" />
-        <package android:name="com.android.networkstack.tethering" />
-        <package android:name="com.google.android.networkstack.tethering.inprocess" />
-        <package android:name="com.google.android.networkstack.tethering" />
+        <package android:name="com.hotspotgate.app" />
     </queries>
 
     <application
@@ -23,6 +19,7 @@
 
         <provider
             android:name=".ReservationProvider"
+            android:directBootAware="true"
             android:authorities="com.hotspotgate.chopindhcp.reservations"
             android:exported="true" />
 
