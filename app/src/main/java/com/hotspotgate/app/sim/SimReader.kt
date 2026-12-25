@@ -89,10 +89,10 @@ object SimReader {
 
     /** `id=1 ... simSlotIndex=0 ... displayName=CARD 1 carrierName=中国广电` */
     /** MIUI 和 AOSP 的订阅信息字段顺序、末尾字段并不完全一致。 */
-    private val SUB_ID_REGEX = Regex("""(?:^|\s)id=(\d+)(?:\s|$)""")
-    private val SLOT_REGEX = Regex("""(?:^|\s)simSlotIndex=(-?\d+)(?:\s|$)""")
-    private val DISPLAY_NAME_REGEX = Regex("""(?:^|\s)displayName=(.*?)(?=\s+\w+=|$)""")
-    private val CARRIER_NAME_REGEX = Regex("""(?:^|\s)carrierName=(.*?)(?=\s+\w+=|$)""")
+    private val SUB_ID_REGEX = Regex("""(?:^|[\s,{])id=(\d+)""")
+    private val SLOT_REGEX = Regex("""(?:^|[\s,{])simSlotIndex=(-?\d+)""")
+    private val DISPLAY_NAME_REGEX = Regex("""(?:^|[\s,{])displayName=(.*?)(?=[,\s]+\w+=|[}]|$)""")
+    private val CARRIER_NAME_REGEX = Regex("""(?:^|[\s,{])carrierName=(.*?)(?=[,\s]+\w+=|[}]|$)""")
     private val DEFAULT_DATA_REGEX = Regex("""defaultDataSubId=(-?\d+)""")
     private val PHONE_ID_REGEX = Regex("""Phone Id=(\d+)""")
     private val PRIMARY_REGEX = Regex("""primary=CellSignalStrength(\w+)""")
