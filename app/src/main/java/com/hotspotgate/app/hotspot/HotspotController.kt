@@ -49,6 +49,7 @@ object HotspotController {
 
     /** 从 start-softap 回显里抓 AP 网卡名，例如 `mIface='wlan2'`。 */
     private val IFACE_REGEX = Regex("""mIface='([^']+)'""")
+    private val LINK_IFACE_REGEX = Regex("""^\d+:\s*(\S+):.*\bstate\s+(\S+)""")
     private val INET_REGEX = Regex("""inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)""")
     private val AP_IFACE_REGEX = Regex("""mApInterfaceName:\s*(\S+)""")
 
@@ -161,9 +162,16 @@ object HotspotController {
     }
 
     private suspend fun queryAddress(iface: String): ApAddress? {
-        val result = RootShell.exec("ip -o -4 addr show $iface 2>/dev/null")
+        val result = RootShell.exec(
+            "ip -o link show dev $iface 2>/dev/null && ip -o -4 addr show dev $iface 2>/dev/null"
+        )
         if (!result.ok) return null
-        val match = result.stdout.firstNotNullOfOrNull { INET_REGEX.find(it) } ?: return null
+        val lines = result.stdout
+        val link = lines.firstNotNullOfOrNull { line ->
+            LINK_IFACE_REGEX.find(line)?.takeIf { it.groupValues[1] == iface }
+        } ?: return null
+        if (link.groupValues[2] != "UP") return null
+        val match = lines.firstNotNullOfOrNull { INET_REGEX.find(it) } ?: return null
         val ip = match.groupValues[1]
         val prefix = match.groupValues[2].toIntOrNull() ?: 24
         return ApAddress(iface, ip, prefix)
