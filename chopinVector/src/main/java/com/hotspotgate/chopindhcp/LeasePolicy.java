@@ -71,13 +71,13 @@ final class LeasePolicy {
     }
 
     boolean eligible(Object repo) throws ReflectiveOperationException {
-        return "192.168.104.0/24".equals(prefix.get(repo).toString()) && poolSize.getInt(repo) == 256
-                && staticClient.get(repo) == null && ((Set<?>) reserved.get(repo)).contains(ip(95));
+        return "192.168.77.0/24".equals(prefix.get(repo).toString()) && poolSize.getInt(repo) == 256
+                && staticClient.get(repo) == null && ((Set<?>) reserved.get(repo)).contains(ip(1));
     }
 
     static Inet4Address ip(int host) {
         try {
-            return (Inet4Address) InetAddress.getByAddress(new byte[]{(byte) 192, (byte) 168, 104, (byte) host});
+            return (Inet4Address) InetAddress.getByAddress(new byte[]{(byte) 192, (byte) 168, 77, (byte) host});
         } catch (java.net.UnknownHostException impossible) {
             throw new AssertionError(impossible);
         }

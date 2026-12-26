@@ -30,7 +30,7 @@ public final class ModuleActivity extends Activity {
         page.addView(status);
         mac = input("设备 MAC，例如 aa:bb:cc:dd:ee:ff");
         page.addView(mac, matchWrap());
-        ip = input("固定地址，例如 192.168.104.128");
+        ip = input("固定地址，例如 192.168.77.128");
         page.addView(ip, matchWrap());
         Button reserve = new Button(this);
         reserve.setText("保存地址保留");

@@ -288,10 +288,10 @@ function DeviceDetail({
                 spellCheck={false}
                 value={reservationIp}
                 onChange={(event) => setReservationIp(event.target.value)}
-                placeholder={device.ip ?? '192.168.104.128'}
+                placeholder={device.ip ?? '192.168.77.128'}
                 aria-label="固定 IPv4 地址"
               />
-              <p className="text-caption text-text-3">热点网段 192.168.104.0/24，网关 192.168.104.95 不可用</p>
+              <p className="text-caption text-text-3">热点网段 192.168.77.0/24，网关 192.168.77.1 不可用</p>
               <div className="flex flex-wrap gap-2">
                 <Button variant="primary" loading={reservationBusy} disabled={!reservationIp.trim() && !device.ip}
                   onClick={() => void saveReservation(reservationIp.trim() || device.ip || null)}>

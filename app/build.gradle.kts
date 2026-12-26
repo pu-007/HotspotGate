@@ -13,8 +13,8 @@ android {
         applicationId = "com.hotspotgate.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "2.5.0-chopin-preview"
+        versionCode = 5
+        versionName = "2.6.0-chopin-preview"
     }
 
     buildTypes {

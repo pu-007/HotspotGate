@@ -375,9 +375,9 @@ public final class ReservationProvider extends ContentProvider {
     }
 
     static boolean isUsableIp(String value) {
-        if (value == null || !value.matches("192[.]168[.]104[.][1-9][0-9]{0,2}")) return false;
+        if (value == null || !value.matches("192[.]168[.]77[.][1-9][0-9]{0,2}")) return false;
         int host = Integer.parseInt(value.substring(value.lastIndexOf('.') + 1));
-        return host <= 254 && host != 95;
+        return host <= 254 && host != 1;
     }
 
     private static Bundle error(String message) {
@@ -389,7 +389,7 @@ public final class ReservationProvider extends ContentProvider {
 
     private static final class Database extends SQLiteOpenHelper {
         Database(Context context) {
-            super(context, "chopin-dhcp.db", null, 1);
+            super(context, "chopin-dhcp.db", null, 2);
         }
 
         @Override
@@ -405,7 +405,10 @@ public final class ReservationProvider extends ContentProvider {
 
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-            throw new IllegalStateException("Unexpected DHCP database upgrade");
+            if (oldVersion < 2) {
+                db.execSQL("UPDATE leases SET ip = '192.168.77.' || substr(ip, 13) "
+                        + "WHERE ip LIKE '192.168.104.%'");
+            }
         }
     }
 }

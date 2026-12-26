@@ -490,8 +490,8 @@ private fun DhcpReservationEditor(
                     value = ip,
                     onValueChange = onIpChange,
                     label = "固定 IPv4 地址",
-                    placeholder = onlineIp ?: "192.168.104.128",
-                    helper = "热点网段为 192.168.104.0/24，网关 192.168.104.95 不可用",
+                    placeholder = onlineIp ?: "192.168.77.128",
+                    helper = "热点网段为 192.168.77.0/24，网关 192.168.77.1 不可用",
                 )
                 if (error != null) Text(error, style = HgTheme.type.caption, color = colors.text2)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

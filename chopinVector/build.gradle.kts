@@ -10,8 +10,8 @@ android {
         applicationId = "com.hotspotgate.chopindhcp"
         minSdk = 26
         targetSdk = 33
-        versionCode = 2
-        versionName = "1.1.0-preview"
+        versionCode = 3
+        versionName = "1.2.0-preview"
     }
 
     compileOptions {

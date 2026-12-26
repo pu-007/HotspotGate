@@ -75,7 +75,7 @@ public final class DhcpHook implements IXposedHookLoadPackage {
         Field cached = LeasePolicy.field(coordinator, "mCachedAddresses");
         Method conflict = LeasePolicy.method(coordinator, "getConflictPrefix", IpPrefix.class);
         Method allocate = LeasePolicy.method(coordinator, "requestDownstreamAddress", ipServer, boolean.class);
-        LinkAddress gateway = LinkAddress.class.getConstructor(String.class).newInstance("192.168.104.95/24");
+        LinkAddress gateway = LinkAddress.class.getConstructor(String.class).newInstance("192.168.77.1/24");
         IpPrefix prefix = new IpPrefix(LeasePolicy.ip(0), 24);
         XposedBridge.hookMethod(allocate, new XC_MethodHook() {
             @Override @SuppressWarnings("unchecked")

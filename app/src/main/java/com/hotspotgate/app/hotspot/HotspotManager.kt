@@ -313,7 +313,7 @@ object HotspotManager {
 
         val profiles = registry.snapshot()
         val elapsed = SystemClock.elapsedRealtime()
-        if (address.interfaceName == "ap0" && address.ipv4 == "192.168.104.95" && address.prefixLength == 24 &&
+        if (address.interfaceName == "ap0" && address.ipv4 == "192.168.77.1" && address.prefixLength == 24 &&
             !importedReservations && importJob?.isActive != true && elapsed >= nextImportAttempt
         ) {
             nextImportAttempt = elapsed + 60_000L

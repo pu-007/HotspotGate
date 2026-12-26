@@ -25,7 +25,7 @@ object DhcpReservationClient {
     fun importRecent(context: Context, clients: List<ClientDevice>, profiles: Collection<DeviceProfile>): Boolean {
         val rows = linkedMapOf<String, Bundle>()
         fun add(mac: String?, ip: String?, seen: Long) {
-            if (mac == null || ip == null || !ip.startsWith("192.168.104.") || rows.size >= 254) return
+            if (mac == null || ip == null || !ip.startsWith("192.168.77.") || rows.size >= 254) return
             rows.putIfAbsent(mac.lowercase(), Bundle().apply {
                 putString("mac", mac)
                 putString("ip", ip)
