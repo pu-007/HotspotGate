@@ -406,7 +406,8 @@ public final class ReservationProvider extends ContentProvider {
         @Override
         public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
             if (oldVersion < 2) {
-                db.execSQL("UPDATE leases SET ip = '192.168.77.' || substr(ip, 13) "
+                db.execSQL("UPDATE leases SET ip = CASE WHEN substr(ip, 13) = '1' "
+                        + "THEN '192.168.77.95' ELSE '192.168.77.' || substr(ip, 13) END "
                         + "WHERE ip LIKE '192.168.104.%'");
             }
         }
