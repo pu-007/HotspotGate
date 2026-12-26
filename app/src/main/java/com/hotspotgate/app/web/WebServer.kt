@@ -8,6 +8,7 @@ import com.hotspotgate.app.data.Band
 import com.hotspotgate.app.data.QuotaPeriod
 import com.hotspotgate.app.data.SecurityType
 import com.hotspotgate.app.hotspot.ChartRange
+import com.hotspotgate.app.hotspot.DhcpReservationClient
 import com.hotspotgate.app.hotspot.HotspotActionResult
 import com.hotspotgate.app.hotspot.HotspotManager
 import com.hotspotgate.app.sim.NetworkPreference
@@ -80,6 +81,7 @@ class WebServer(
                 uri.startsWith("/api/") && !isAuthorized(session) -> unauthorizedResponse()
 
                 uri == "/api/state" -> jsonResponse(StateJson.encode(HotspotManager.snapshot()))
+                uri == "/api/dhcp/status" -> dhcpStatusResponse()
                 uri == "/api/stream" -> streamResponse()
                 uri == "/api/qr.png" -> qrResponse()
                 uri == "/api/traffic/history" -> historyResponse(session)
@@ -649,6 +651,16 @@ class WebServer(
             // 关掉可能存在的中间层缓冲，否则事件会被攒着不发
             addHeader("X-Accel-Buffering", "no")
         }
+    }
+
+    private fun dhcpStatusResponse(): Response {
+        val status = runBlocking { DhcpReservationClient.serviceStatus(context) }
+        val body = JSONObject()
+            .put("checked", status.checked)
+            .put("available", status.available)
+            .put("hookLoaded", status.hookLoaded)
+            .toString()
+        return jsonResponse(body)
     }
 
     private fun qrResponse(): Response {

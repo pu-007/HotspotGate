@@ -25,11 +25,11 @@ HotspotGate 把这五件事补齐：保活轮询顶掉空闲超时；靠 mDNS / 
 
 ## Redmi Note 10 Pro · MIUI 14 DHCP 地址保留
 
-这个分支适配 Redmi Note 10 Pro（chopin）MIUI 14 / Android 13。要让电脑每次连热点都拿到相同的 IPv4，请保持该 Wi-Fi 的 MAC 地址稳定，在 App 或 Web 的「设备详情 → DHCP 地址保留」保存目标地址。手动记录长期保留，自动记录从最后一次学习起保留 90 天。当前租约和保存的地址可以不同，修改后需要等待模块同步，再让客户端重新申请地址。
+这个分支适配 Redmi Note 10 Pro（chopin）MIUI 14 / Android 13。要让设备每次连热点都拿到相同的 IPv4，请保持该 Wi-Fi 的 MAC 地址稳定，在 App 或 Web 的「设备详情 → DHCP 地址保留」保存目标地址。Android 通常会为每个已保存的 Wi-Fi 网络保留同一个随机 MAC；Windows 11 可在该热点的已知网络设置里关闭随机硬件地址，或确认它在重连后保持不变。手动记录长期保留，自动记录从最后一次学习起保留 90 天。当前租约和保存的地址可以不同，修改后需要等待模块同步，再让客户端重新申请地址。
 
-Vector 模块通过系统热点地址协调器优先选择网关 `192.168.77.1/24`，在上游网络冲突时让 Android 回退到可用网段。模块仅对符合条件的 `ap0` 生效。安装包及作用域见 [HotspotGate 2.7.0](https://github.com/pu-007/HotspotGate/releases/tag/v2.7.0) 和 [模块说明](chopinVector/README.md)。
+Vector 模块通过系统热点地址协调器优先选择网关 `192.168.77.1/24`，在上游网络冲突时让 Android 回退到可用网段。模块仅对符合条件的 `ap0` 生效。安装包及作用域见 [HotspotGate 2.7.1](https://github.com/pu-007/HotspotGate/releases/tag/v2.7.1) 和 [模块说明](chopinVector/README.md)。
 
-在 chopin 上已验证 `192.168.77.1` 网关跨重启保持，HotspotGate 在用户解锁后恢复服务，Vector Hook 在线，实际客户端租约设为 30 天。固定目标地址修改后的客户端重连仍需单独确认。长期供电可配合 [new_charger_fix](https://github.com/pu-007/new_charger_fix)，跨网络访问可配合 [Tailscale](https://tailscale.com/)。
+在 chopin 上已验证 `192.168.77.1` 网关跨重启保持，HotspotGate 在用户解锁后恢复服务，Vector Hook 在线；Android 与 Web 首页均显示 DHCP 服务状态，实际客户端租约为 30 天。固定目标地址修改后的客户端重连仍需单独确认。长期供电可配合 [new_charger_fix](https://github.com/pu-007/new_charger_fix)，跨网络访问可配合 [Tailscale](https://tailscale.com/)。
 
 ---
 

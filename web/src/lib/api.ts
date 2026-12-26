@@ -417,6 +417,13 @@ export interface DhcpReservation {
   manual: boolean
   error?: string | null
 }
+export interface DhcpServiceStatus {
+  checked: boolean
+  available: boolean
+  hookLoaded: boolean
+}
+export const fetchDhcpServiceStatus = (signal?: AbortSignal) =>
+  getJson<DhcpServiceStatus>('/api/dhcp/status', signal)
 export const fetchDhcpReservation = (mac: string, signal?: AbortSignal) =>
   getJson<DhcpReservation>(`/api/devices/${encodeURIComponent(mac)}/reservation`, signal)
 export const setDhcpReservation = (mac: string, ip: string | null) =>

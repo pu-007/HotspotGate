@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { ArrowDownUp, Battery, BatteryCharging, CardSim, Clock, MonitorSmartphone, QrCode, RefreshCw, WifiOff } from 'lucide-react'
+import { ArrowDownUp, Battery, BatteryCharging, CardSim, Clock, MonitorSmartphone, Network, QrCode, RefreshCw, WifiOff } from 'lucide-react'
 
 import { useGate, useTickingUptime } from '@/app/gate'
 import { LazyTrafficChart } from '@/components/charts'
@@ -15,7 +15,7 @@ import { useCachedFetch } from '@/hooks/useCachedFetch'
 import { routeHref } from '@/hooks/useHashRoute'
 import { useIsDesktop } from '@/hooks/useMediaQuery'
 import { useStickyOrder } from '@/hooks/useStickyOrder'
-import { fetchHistory, type GateState } from '@/lib/api'
+import { fetchDhcpServiceStatus, fetchHistory, type GateState } from '@/lib/api'
 import { fromClient, isIdle, totalRate } from '@/lib/devices'
 import { formatBytes, formatClock, formatDateTime, formatLimit, formatToday, greeting } from '@/lib/format'
 import { rebucket } from '@/lib/series'
@@ -68,13 +68,14 @@ export function OverviewPage() {
 
 function StatTiles({ state }: { state: GateState }) {
   const { traffic, clients } = state
+  const { data: dhcp } = useCachedFetch('dhcp:status', fetchDhcpServiceStatus, { refreshMs: 5_000 })
   const today = traffic.todayRx + traffic.todayTx
   const devices = clients.map((client) => fromClient(client))
   const idle = devices.filter(isIdle).length
   const dataSim = state.sims.find((sim) => sim.isDefaultData) ?? state.sims[0]
 
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-5">
+    <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-6">
       <StatTile
         rise={1}
         label="今日流量"
@@ -153,6 +154,25 @@ function StatTiles({ state }: { state: GateState }) {
           dataSim?.quotaEnabled ? (
             <LinearProgress ratio={dataSim.usedRatio} tone={usageTone(dataSim.usedRatio, dataSim.breached)} />
           ) : undefined
+        }
+      />
+      <StatTile
+        rise={6}
+        label="DHCP 服务"
+        icon={<Network />}
+        value={
+          <span className={dhcp?.hookLoaded ? 'text-accent' : undefined}>
+            {!dhcp?.checked ? '检测中' : dhcp.hookLoaded ? '已加载' : '未加载'}
+          </span>
+        }
+        caption={
+          !dhcp?.checked
+            ? '正在检查 Vector Hook'
+            : !dhcp.available
+              ? '地址保留模块没有响应'
+              : dhcp.hookLoaded
+                ? '固定地址服务已运行'
+                : 'Vector Hook 尚未运行'
         }
       />
     </div>
