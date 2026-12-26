@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +54,8 @@ import com.hotspotgate.app.core.rateMeasure
 import com.hotspotgate.app.data.ClientDevice
 import com.hotspotgate.app.data.GateState
 import com.hotspotgate.app.hotspot.ChartRange
+import com.hotspotgate.app.hotspot.DhcpReservationClient
+import com.hotspotgate.app.hotspot.DhcpServiceStatus
 import com.hotspotgate.app.ui.ChartUiState
 import com.hotspotgate.app.ui.components.AreaChart
 import com.hotspotgate.app.ui.components.AvatarStack
@@ -81,6 +84,7 @@ import com.hotspotgate.app.ui.theme.HgShapes
 import com.hotspotgate.app.ui.theme.HgSpace
 import com.hotspotgate.app.ui.theme.HgTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 /** 概览页上所有能点的东西。 */
 class OverviewActions(
@@ -110,6 +114,15 @@ fun OverviewScreen(
 ) {
     val status = state.status
     val clock = rememberEntranceClock()
+    val context = LocalContext.current.applicationContext
+    var dhcpService by remember { mutableStateOf(DhcpServiceStatus()) }
+
+    LaunchedEffect(context) {
+        while (isActive) {
+            dhcpService = DhcpReservationClient.serviceStatus(context)
+            delay(5_000L)
+        }
+    }
 
     LazyColumn(
         state = listState,
@@ -190,20 +203,47 @@ fun OverviewScreen(
             }
         }
 
-        item(key = "battery") {
-            val battery = status.batteryPercent
-            StatTile(
-                icon = LucideIcons.Activity,
-                label = "手机电量",
-                value = "$battery",
-                numeric = battery.toDouble(),
-                unit = "%",
-                caption = when {
-                    status.batteryCharging -> "正在充电"
-                    status.batteryPlugged -> "已接电 · 未充电"
-                    else -> "未接电"
-                },
-            )
+        item(key = "system-status") {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(HgSpace.cardGap),
+            ) {
+                val battery = status.batteryPercent
+                StatTile(
+                    icon = LucideIcons.Activity,
+                    label = "手机电量",
+                    value = "$battery",
+                    numeric = battery.toDouble(),
+                    unit = "%",
+                    caption = when {
+                        status.batteryCharging -> "正在充电"
+                        status.batteryPlugged -> "已接电 · 未充电"
+                        else -> "未接电"
+                    },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+
+                val value = when {
+                    !dhcpService.checked -> "检测中"
+                    !dhcpService.available -> "不可用"
+                    dhcpService.hookLoaded -> "已加载"
+                    else -> "未加载"
+                }
+                StatTile(
+                    icon = LucideIcons.Network,
+                    label = "DHCP 服务",
+                    value = value,
+                    numeric = if (dhcpService.hookLoaded) 1.0 else 0.0,
+                    unit = "",
+                    caption = when {
+                        !dhcpService.checked -> "正在检查 Vector Hook"
+                        !dhcpService.available -> "地址保留模块没有响应"
+                        dhcpService.hookLoaded -> "固定地址服务已运行"
+                        else -> "Vector Hook 尚未运行"
+                    },
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                )
+            }
         }
 
         item(key = "trend") {

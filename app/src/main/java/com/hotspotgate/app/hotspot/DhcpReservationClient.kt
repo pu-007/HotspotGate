@@ -18,8 +18,29 @@ data class DhcpReservationLookup(
     val error: String? = null,
 )
 
+data class DhcpServiceStatus(
+    val checked: Boolean = false,
+    val available: Boolean = false,
+    val hookLoaded: Boolean = false,
+)
+
 object DhcpReservationClient {
     private val uri = Uri.parse("content://com.hotspotgate.chopindhcp.reservations/leases")
+
+    suspend fun serviceStatus(context: Context): DhcpServiceStatus = withContext(Dispatchers.IO) {
+        try {
+            val result = context.contentResolver.call(uri, "status", null, Bundle.EMPTY)
+            DhcpServiceStatus(
+                checked = true,
+                available = result?.getBoolean("ok") == true,
+                hookLoaded = result?.getBoolean("hookStarted") == true,
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            DhcpServiceStatus(checked = true)
+        }
+    }
 
     // Called on IO. The provider records a successful import so deleting a reservation sticks.
     fun importRecent(context: Context, clients: List<ClientDevice>, profiles: Collection<DeviceProfile>): Boolean {
