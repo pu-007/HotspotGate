@@ -10,8 +10,14 @@ android {
         applicationId = "com.hotspotgate.chopindhcp"
         minSdk = 26
         targetSdk = 33
-        versionCode = 6
-        versionName = "1.2.3-preview"
+        versionCode = 8
+        versionName = "1.3.0"
+    }
+
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("debug")
+        }
     }
 
     compileOptions {

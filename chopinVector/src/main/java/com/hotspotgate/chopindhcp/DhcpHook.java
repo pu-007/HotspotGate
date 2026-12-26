@@ -201,7 +201,7 @@ public final class DhcpHook implements IXposedHookLoadPackage {
                     if (p.hasThrowable() || !"ap0".equals(iface.get(p.thisObject))) return;
                     Object repo = repository.get(p.thisObject);
                     LinkAddress link = (LinkAddress) gateway.get(params.get(p.thisObject));
-                    if (link.getPrefixLength() != 24 || !LeasePolicy.ip(95).equals(link.getAddress())
+                    if (link.getPrefixLength() != 24 || !LeasePolicy.ip(1).equals(link.getAddress())
                             || !policy.eligible(repo)) return;
                     synchronized (ServerHooks.this) {
                         if (session != null && session.repo == repo) return;

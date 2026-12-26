@@ -4,7 +4,7 @@
 
 ## 安装与使用
 
-1. 从 [GitHub 预览版](https://github.com/pu-007/HotspotGate/releases/tag/v2.6.0-chopin-preview) 安装同一版本发布的两个 APK。在 Vector 中打开一次「HotspotGate DHCP 保留」设置页。若首次访问显示模块不可用，先打开设置页再重试。
+1. 从 [GitHub 正式版](https://github.com/pu-007/HotspotGate/releases/tag/v2.7.0) 安装同一版本发布的两个 APK。在 Vector 中打开一次「HotspotGate DHCP 保留」设置页。若首次访问显示模块不可用，先打开设置页再重试。
 2. 在 Vector 启用模块，选择系统框架（Vector CLI 中显示为 `system`）、`android`、`com.android.networkstack.inprocess` 和 `com.android.networkstack.tethering.inprocess`。这台手机将两个服务加载到 `system_server`。等到可以中断热点时重启手机，使新代码加载。依赖当前热点上网时请推迟这一步。
 3. 启动热点，确认网关为 `192.168.77.1/24`，模块页显示已加载。这个地址段比常见家庭 LAN 段少见。若它与当前上游路由冲突，Android 会回退到系统选择的网段，固定地址保留也随之暂停。
 4. 在 Android 或 Web 的设备详情保存固定 IPv4，也可在模块页输入 MAC 和 IP。可用范围为 `192.168.77.2–254`，跳过网关 `.1`。为同一个 SSID 保持相同 MAC。每次连接都随机更换 MAC 会被识别成不同设备。
@@ -21,6 +21,6 @@
 
 在目标手机上分别加载系统 NetworkStack 和 Tethering APK，核对了所需反射字段及方法。在独立的原生 DhcpLeaseRepository 中测试了 OFFER、REQUEST、续租、INIT-REBOOT、快速提交路径的旧地址保护、客户端 ID 变化、目标占用、拒绝地址、地址池耗尽、主机名和 30 天到期时间。测试还检查了调用结束后原生参数恢复。
 
-隔离测试包验证了同签名客户端访问、冲突拒绝、首次导入和删除后防止重复导入。线上 Vector 作用域加载、系统选择网关、正式 APK 之间的访问、实际 DHCP 报文和客户端跨热点重启保持地址仍待维护窗口验证。
+真机测试确认 Vector 在 `system`、NetworkStack、Tethering 作用域运行；热点跨重启保持 `192.168.77.1/24`；解锁后 HotspotGate 服务和热点恢复；真实客户端通过原生 DHCP 获取地址并收到约 30 天租期。Provider 的在线状态可读，现有客户端地址可保存为手动保留。改到不同目标地址后强制客户端重连的路径仍需继续验证。
 
 需要回退时，在 Vector 禁用该模块，待可以中断热点时重启手机。
