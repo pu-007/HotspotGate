@@ -1,5 +1,8 @@
 package com.hotspotgate.app.ui.screens
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -126,6 +129,7 @@ private fun SettingsMain(
     val status = state.status
     val access = state.access
     val clock = rememberEntranceClock()
+    val context = LocalContext.current
     var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
 
     LazyColumn(
@@ -227,12 +231,27 @@ private fun SettingsMain(
             ListGroup(title = "运行", modifier = Modifier.entrance(clock, 3)) {
                 ToggleRow(
                     title = "开机自启",
-                    subtitle = "手机重启后自动拉起服务",
+                    subtitle = "手机重启后自动拉起服务；MIUI 还需单独允许",
                     checked = config.autoStartOnBoot,
                     icon = LucideIcons.Power,
                     color = TileColors.Green,
                     divider = false,
-                ) { value -> actions.onUpdate(null) { it.copy(autoStartOnBoot = value) } }
+                ) { value ->
+                    actions.onUpdate(null) { it.copy(autoStartOnBoot = value) }
+                    if (android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                        openMiuiAutoStartSettings(context)
+                    }
+                }
+                if (android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                    ListRow(
+                        title = "MIUI 自启动权限",
+                        value = "去设置",
+                        subtitle = "确认允许 HotspotGate 自启动",
+                        icon = LucideIcons.Power,
+                        iconColor = TileColors.Green,
+                        onClick = { openMiuiAutoStartSettings(context) },
+                    )
+                }
                 ToggleRow(
                     title = "自动开启热点",
                     subtitle = "服务起来后立刻开热点",
@@ -337,6 +356,23 @@ private fun SettingsMain(
             onDismiss = { sheet = null },
         )
         null -> Unit
+    }
+}
+
+private fun openMiuiAutoStartSettings(context: android.content.Context) {
+    val intent = Intent("miui.intent.action.OP_AUTO_START").apply {
+        addCategory(Intent.CATEGORY_DEFAULT)
+        setPackage("com.miui.securitycenter")
+        putExtra("extra_pkgname", context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(intent) }.onFailure {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
     }
 }
 
