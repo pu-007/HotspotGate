@@ -34,15 +34,20 @@ public final class DhcpHook implements IXposedHookLoadPackage {
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam pkg) {
         if (!"chopin".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 33) return;
         try {
-            if ("android".equals(pkg.packageName)) {
+            if ("android".equals(pkg.packageName) || "system".equals(pkg.packageName)) {
                 // MIUI starts both APKs inside system_server. The framework loader itself
                 // cannot see their classes. Wait for the package's real class loader.
+                Log.i("ChopinDhcp", "Watching LoadedApk from " + pkg.packageName);
                 Class<?> apk = pkg.classLoader.loadClass("android.app.LoadedApk");
                 Field name = LeasePolicy.field(apk, "mPackageName");
                 XposedBridge.hookMethod(LeasePolicy.method(apk, "getClassLoader"), new XC_MethodHook() {
                     @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                         if (param.getResult() instanceof ClassLoader) {
-                            install((String) name.get(param.thisObject), (ClassLoader) param.getResult());
+                            String packageName = (String) name.get(param.thisObject);
+                            if (STACK.equals(packageName) || TETHER.equals(packageName)) {
+                                Log.i("ChopinDhcp", "NetworkStack class loader created for " + packageName);
+                                install(packageName, (ClassLoader) param.getResult());
+                            }
                         }
                     }
                 });
@@ -63,6 +68,7 @@ public final class DhcpHook implements IXposedHookLoadPackage {
             if (!installed.add(type)) return;
             if (stack) new ServerHooks(new LeasePolicy(loader)).install(type);
             else hookGateway(loader, type);
+            Log.i("ChopinDhcp", "Installed hooks for " + name);
         } catch (Throwable failure) {
             Log.w("ChopinDhcp", "Unsupported network stack", failure);
         }
