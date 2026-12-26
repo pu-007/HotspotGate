@@ -30,29 +30,42 @@ public final class DhcpHook implements IXposedHookLoadPackage {
     private static final String STACK = "com.android.networkstack.inprocess";
     private static final String TETHER = "com.android.networkstack.tethering.inprocess";
     private static final Set<Class<?>> installed = Collections.newSetFromMap(new WeakHashMap<>());
+    private static boolean loadedApkHookInstalled;
 
     @Override public void handleLoadPackage(XC_LoadPackage.LoadPackageParam pkg) {
-        if (!"chopin".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 33) return;
+        Log.i("ChopinDhcp", "Module entry package=" + pkg.packageName
+                + " process=" + pkg.processName + " device=" + Build.DEVICE
+                + " sdk=" + Build.VERSION.SDK_INT);
+        if (!"chopin".equals(Build.DEVICE) || Build.VERSION.SDK_INT != 33) {
+            Log.i("ChopinDhcp", "Skipping unsupported device or Android version");
+            return;
+        }
         try {
-            if ("android".equals(pkg.packageName) || "system".equals(pkg.packageName)) {
+            if (STACK.equals(pkg.packageName) || TETHER.equals(pkg.packageName)) {
+                install(pkg.packageName, pkg.classLoader);
+            }
+            if ("system_server".equals(pkg.processName)) {
                 // MIUI starts both APKs inside system_server. The framework loader itself
                 // cannot see their classes. Wait for the package's real class loader.
-                Log.i("ChopinDhcp", "Watching LoadedApk from " + pkg.packageName);
-                Class<?> apk = pkg.classLoader.loadClass("android.app.LoadedApk");
-                Field name = LeasePolicy.field(apk, "mPackageName");
-                XposedBridge.hookMethod(LeasePolicy.method(apk, "getClassLoader"), new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                        if (param.getResult() instanceof ClassLoader) {
-                            String packageName = (String) name.get(param.thisObject);
-                            if (STACK.equals(packageName) || TETHER.equals(packageName)) {
-                                Log.i("ChopinDhcp", "NetworkStack class loader created for " + packageName);
-                                install(packageName, (ClassLoader) param.getResult());
+                synchronized (DhcpHook.class) {
+                    if (!loadedApkHookInstalled) {
+                        Log.i("ChopinDhcp", "Watching LoadedApk from system_server package " + pkg.packageName);
+                        Class<?> apk = pkg.classLoader.loadClass("android.app.LoadedApk");
+                        Field name = LeasePolicy.field(apk, "mPackageName");
+                        XposedBridge.hookMethod(LeasePolicy.method(apk, "getClassLoader"), new XC_MethodHook() {
+                            @Override protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                                if (param.getResult() instanceof ClassLoader) {
+                                    String packageName = (String) name.get(param.thisObject);
+                                    if (STACK.equals(packageName) || TETHER.equals(packageName)) {
+                                        Log.i("ChopinDhcp", "NetworkStack class loader created for " + packageName);
+                                        install(packageName, (ClassLoader) param.getResult());
+                                    }
+                                }
                             }
-                        }
+                        });
+                        loadedApkHookInstalled = true;
                     }
-                });
-            } else {
-                install(pkg.packageName, pkg.classLoader);
+                }
             }
         } catch (Throwable failure) {
             Log.w("ChopinDhcp", "Cannot identify package loader", failure);
